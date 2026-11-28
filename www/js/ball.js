@@ -1,7 +1,8 @@
-import { BALL, PITCH, WALLS } from './config.js';
+import { BALL, PITCH, WALLS, FIELD } from './config.js';
 
 const CY = PITCH.width / 2;
-const HALF_GOAL = PITCH.goalWidth / 2;
+// Porterías y líneas: las del campo en juego (FIELD); las vallas y la grada, las del estadio (PITCH).
+const F = FIELD;
 
 export class Ball {
   constructor() {
@@ -78,8 +79,8 @@ export class Ball {
         }
       }
 
-      this.collideGoal(0, -1);
-      this.collideGoal(PITCH.length, 1);
+      this.collideGoal(F.x0, -1);
+      this.collideGoal(F.x1, 1);
     }
 
     this.rot += this.speed * dt * 3;
@@ -92,11 +93,11 @@ export class Ball {
 
     // ¿Ha cruzado la línea de fondo?
     const r = BALL.radius;
-    // El balón entero tiene que pasar la línea (x < -r o x > largo + r).
+    // El balón entero tiene que pasar la línea (x < x0 - r o x > x1 + r).
     // Se mira si la ha pasado en este paso, aunque en el anterior ya estuviera encima de la línea.
-    if (px >= -r && this.x < -r) event = this.lineEvent('left');
-    else if (px <= PITCH.length + r && this.x > PITCH.length + r) event = this.lineEvent('right');
-    else if (this.y < -r || this.y > PITCH.width + r) event = { type: 'throw' };
+    if (px >= F.x0 - r && this.x < F.x0 - r) event = this.lineEvent('left');
+    else if (px <= F.x1 + r && this.x > F.x1 + r) event = this.lineEvent('right');
+    else if (this.y < F.y0 - r || this.y > F.y1 + r) event = { type: 'throw' };
     return event;
   }
 
@@ -129,7 +130,7 @@ export class Ball {
   }
 
   lineEvent(side) {
-    if (Math.abs(this.y - CY) < HALF_GOAL && this.z < PITCH.goalHeight) {
+    if (Math.abs(this.y - CY) < F.goalWidth / 2 && this.z < F.goalHeight) {
       this.inNet = side;
       return { type: 'goal', side };
     }
@@ -138,13 +139,14 @@ export class Ball {
 
   // Postes y larguero.
   collideGoal(gx, dir) {
-    if (this.z < PITCH.goalHeight + BALL.radius) {
-      for (const py of [CY - HALF_GOAL, CY + HALF_GOAL]) {
-        if (this.z < PITCH.goalHeight) this.bounceOff(this.x - gx, this.y - py, 'xy');
+    const half = F.goalWidth / 2;
+    if (this.z < F.goalHeight + BALL.radius) {
+      for (const py of [CY - half, CY + half]) {
+        if (this.z < F.goalHeight) this.bounceOff(this.x - gx, this.y - py, 'xy');
       }
     }
-    if (Math.abs(this.y - CY) < HALF_GOAL) {
-      this.bounceOff(this.x - gx, this.z - PITCH.goalHeight, 'xz');
+    if (Math.abs(this.y - CY) < half) {
+      this.bounceOff(this.x - gx, this.z - F.goalHeight, 'xz');
     }
   }
 
@@ -168,17 +170,17 @@ export class Ball {
   }
 
   containNet() {
-    const back = this.inNet === 'left' ? -PITCH.goalDepth : PITCH.length + PITCH.goalDepth;
+    const back = this.inNet === 'left' ? F.x0 - F.goalDepth : F.x1 + F.goalDepth;
     const r = BALL.radius;
     if (this.inNet === 'left' ? this.x < back + r : this.x > back - r) {
       this.x = this.inNet === 'left' ? back + r : back - r;
       this.vx *= -0.15; this.vy *= 0.5; this.vz *= 0.5;
     }
-    const lim = HALF_GOAL - r;
+    const lim = F.goalWidth / 2 - r;
     if (Math.abs(this.y - CY) > lim) {
       this.y = CY + Math.sign(this.y - CY) * lim;
       this.vy *= -0.15;
     }
-    if (this.z > PITCH.goalHeight - r) { this.z = PITCH.goalHeight - r; this.vz *= -0.2; }
+    if (this.z > F.goalHeight - r) { this.z = F.goalHeight - r; this.vz *= -0.2; }
   }
 }

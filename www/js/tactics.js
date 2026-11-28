@@ -52,11 +52,12 @@ export const FORMATIONS = {
   ],
 };
 
-// Mentalidad: cuánto adelanta la línea y cuánto presiona el equipo.
+// Mentalidad: cuánto adelanta la línea y cuánto arriesga en el pase. (Cuántos presionan ya no
+// depende de la mentalidad: solo uno, salvo con la estrategia de «pressing», en team.js.)
 export const MENTALITIES = {
-  defensiva:  { label: 'Defensiva',  push: -0.08, press: 1, risk: 0.25 },
-  equilibrada:{ label: 'Equilibrada',push: 0,     press: 2, risk: 0.5 },
-  ofensiva:   { label: 'Ofensiva',   push: 0.08,  press: 3, risk: 0.8 },
+  defensiva:  { label: 'Defensiva',  push: -0.08, risk: 0.25 },
+  equilibrada:{ label: 'Equilibrada',push: 0, risk: 0.5 },
+  ofensiva:   { label: 'Ofensiva',   push: 0.08, risk: 0.8 },
 };
 
 export const PASSING = {

@@ -1,3 +1,13 @@
+/* Pixel Code (Qwerasd, licencia SIL OFL, ver fonts/PixelCode-LICENSE.txt), guardada en el juego
+   para que funcione sin conexión. Solo tiene un grosor: no se usan negritas. */
+@font-face {
+  font-family: 'Pixel Code';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(../fonts/PixelCode.woff2) format('woff2');
+}
+
 :root {
   --bg: #0f1720;
   --panel: rgba(12, 18, 26, 0.92);
@@ -10,12 +20,13 @@
 * { box-sizing: border-box; }
 
 html, body {
+  font-synthesis: none;
   margin: 0;
   height: 100%;
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 15px/1.4 "Pixel Code", system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -50,8 +61,8 @@ canvas#game { display: block; position: fixed; inset: 0; }
 h1 {
   margin: 0;
   font-size: 48px;
-  font-weight: 900;
-  letter-spacing: -1px;
+  font-weight: 400;
+  letter-spacing: 1px;
   color: var(--accent);
 }
 h2 { margin: 0 0 4px; }
@@ -82,8 +93,8 @@ fieldset, .team-tactic {
   gap: 8px;
   margin: 0;
 }
-legend { padding: 0 6px; font-weight: 700; color: var(--text); }
-.chip { width: 12px; height: 18px; border-radius: 3px; display: inline-block; }
+legend { padding: 0 6px; font-weight: 400; color: var(--text); }
+.chip { width: 12px; height: 18px; border-radius: 0; display: inline-block; }
 
 .help { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
 .help p { margin: 4px 0; }
@@ -91,7 +102,7 @@ legend { padding: 0 6px; font-weight: 700; color: var(--text); }
 
 button {
   font: inherit;
-  font-weight: 700;
+  font-weight: 400;
   color: var(--text);
   background: #253244;
   border: 1px solid var(--line);
@@ -114,7 +125,8 @@ button:hover { filter: brightness(1.1); }
   display: none;
   background: rgba(10, 14, 20, 0.7);
 }
-body.playing #pause-btn { display: block; }
+body.playing #pause-btn { display: grid; place-items: center; }
+#pause-btn canvas { width: 32px; height: 32px; image-rendering: pixelated; }
 
 /* Controles táctiles */
 #touch { display: none; }
@@ -155,7 +167,7 @@ body:not(.playing) #touch, body:not(.has-human) #touch { display: none; }
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-weight: 800;
+  font-weight: 400;
   font-size: 14px;
   background: rgba(255, 210, 63, 0.35);
   border: 2px solid rgba(255, 210, 63, 0.7);
@@ -171,8 +183,146 @@ body:not(.playing) #touch, body:not(.has-human) #touch { display: none; }
 }
 
 /* Mando */
-.pad-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; }
+.pad-box { padding: 6px 8px; margin-bottom: 16px; }
 .pad-status { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .pad-status b { color: var(--text); }
-.pad-prompt { margin: 10px 0 0; font-weight: 700; color: var(--accent); }
+.pad-prompt { margin: 10px 0 0; font-weight: 400; color: var(--accent); }
 .pad-box button { padding: 8px 14px; font-size: 14px; }
+
+/* ---------- Menú principal: marco pixelado y botones con icono ---------- */
+.panel.pixel-frame {
+  --px: 3px;                                   /* tamaño de cada píxel del marco */
+  border: calc(var(--px) * 6) solid transparent;
+  border-image: var(--frame) 6 / calc(var(--px) * 6) stretch;
+  border-radius: 0;
+  background-clip: padding-box;
+  image-rendering: pixelated;
+  box-shadow: none;
+  filter: drop-shadow(0 18px 40px rgba(0, 0, 0, 0.55));
+  padding: 20px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.menu-title {
+  text-align: center;
+  margin: 0 0 18px;
+  text-shadow: 3px 3px 0 #6e5410, 6px 6px 0 rgba(0, 0, 0, 0.45);
+}
+.view { width: 100%; display: flex; flex-direction: column; align-items: center; }
+.view[hidden] { display: none; }
+.view-title { margin: 0 0 14px; font-size: 20px; color: var(--accent); text-align: center; }
+
+.tiles { display: grid; gap: 14px; width: 100%; margin-bottom: 18px; }
+.tiles.four { grid-template-columns: repeat(4, 1fr); }
+.tiles.two { grid-template-columns: repeat(2, 1fr); max-width: 520px; }
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px 6px;
+  text-align: center;
+  line-height: 1.2;
+}
+.tile canvas { width: 64px; height: 64px; image-rendering: pixelated; }
+.tile span { font-size: 15px; }
+.tile small { font-size: 12px; font-weight: 400; color: var(--muted); min-height: 1.2em; }
+.tile.selected small { color: var(--accent); }
+
+.row.center { justify-content: center; }
+.view .pad-box { width: 100%; }
+.view .teams { width: 100%; }
+
+@media (max-width: 640px) {
+  .tiles.four { grid-template-columns: repeat(2, 1fr); }
+  .tile canvas { width: 48px; height: 48px; }
+  .panel.pixel-frame { --px: 2px; padding: 14px; }
+}
+
+/* Barra de navegación del menú: Volver a la izquierda, Jugar a la derecha, mismo tamaño y alineados abajo */
+.menu-nav { width: 100%; display: flex; justify-content: space-between; align-items: flex-end; margin-top: 4px; }
+.menu-nav button {
+  width: 150px; height: 56px; padding: 0 14px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+}
+.menu-nav button canvas { width: 32px; height: 32px; image-rendering: pixelated; }
+.menu-nav #back[hidden] { display: inline-flex; visibility: hidden; }
+#menu .menu-nav #play { font-size: 18px; padding: 0 14px; }
+@media (max-width: 640px) { .menu-nav button { width: 120px; height: 50px; } }
+
+/* Entrenamiento: selección única con círculos pixelados, en dos columnas */
+.radio-box { width: 100%; max-width: 520px; margin-bottom: 16px; }
+.radio-box[hidden] { display: none; }
+.radio-title { justify-content: center; color: var(--muted); font-size: 14px; font-weight: 400; margin-bottom: 8px; }
+.radios { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+#menu .radio {
+  display: flex; align-items: center; gap: 8px;
+  background: none; border: 0; box-shadow: none; padding: 4px 6px; border-radius: 0;
+  text-align: left; font-size: 14px; color: var(--muted);
+}
+#menu .radio canvas { width: 32px; height: 32px; flex: none; image-rendering: pixelated; }
+#menu .radio:hover, #menu .radio:focus-visible { outline: none; color: var(--text); }
+#menu .radio.on { color: var(--text); }
+
+/* ---------- Todo en píxeles ----------
+   Botones, recuadros y campos usan cajas de pixel art (icons.js · pixelBox) como border-image:
+   contorno, relieve y esquinas redondeadas a escalones, ampliadas ×2 sin suavizar. Ningún borde
+   fino ni esquina curva del navegador. */
+#menu button:not(.radio), #pause button, #pause-btn {
+  border: 8px solid transparent;
+  border-radius: 0;
+  border-image: var(--px-btn) 4 fill / 8px stretch;
+  background: none;
+  box-shadow: none;
+  image-rendering: pixelated;
+  outline: none;
+  filter: none;
+}
+#menu button:not(.radio):hover, #menu button:not(.radio):focus-visible,
+#pause button:hover, #pause button:focus-visible, #pause-btn:hover { border-image-source: var(--px-btn-hover); }
+#menu button:not(.radio):active, #pause button:active, #pause-btn:active { border-image-source: var(--px-btn-press); }
+#menu .tile.selected { border-image-source: var(--px-btn-sel); }
+#menu button.primary, #pause button.primary { border-image-source: var(--px-primary); color: #1b1b1b; }
+#menu button.primary:hover, #menu button.primary:focus-visible, #pause button.primary:hover { border-image-source: var(--px-primary-hover); }
+#menu button.primary:active, #pause button.primary:active { border-image-source: var(--px-primary-press); }
+#menu .pad-box button, #pause .buttons button { padding: 2px 8px; }
+
+/* Recuadros (mando, teclado, equipos): solo el contorno pixelado. */
+.pad-box, fieldset, .team-tactic {
+  border: 8px solid transparent;
+  border-radius: 0;
+  border-image: var(--px-box) 4 / 8px stretch;
+  image-rendering: pixelated;
+}
+fieldset { padding: 4px 6px; }
+legend { float: left; width: 100%; padding: 0 0 4px; }
+legend + * { clear: both; }
+
+/* Campos de texto y desplegables: caja hundida pixelada; el desplegable con su flecha de píxeles. */
+select, input {
+  border: 8px solid transparent;
+  border-radius: 0;
+  border-image: var(--px-field) 4 / 8px stretch;
+  background-color: #1b2633;
+  background-clip: padding-box;
+  image-rendering: pixelated;
+  padding: 0 4px;
+  outline: none;
+}
+select {
+  appearance: none; -webkit-appearance: none;
+  background-image: var(--px-arrow);
+  background-repeat: no-repeat;
+  background-position: right 2px center;
+  background-size: 10px 6px;
+  padding-right: 18px;
+}
+select:focus-visible, input:focus-visible { border-image-source: var(--px-btn-hover); }
+
+/* Botón de pausa: caja pixelada cuadrada en lugar del círculo. */
+#pause-btn { width: 48px; height: 48px; padding: 0; }
+
+/* Panel de pausa con el mismo marco pixelado que el menú. */
+#pause .panel { border-radius: 0; }

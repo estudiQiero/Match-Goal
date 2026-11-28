@@ -1,4 +1,4 @@
-import { KICK, PITCH, PLAYER, SHOT, BALL, THROW, OUT } from './config.js';
+import { KICK, PITCH, PLAYER, SHOT, BALL, THROW, OUT, FIELD, shotScale } from './config.js';
 import { predictBall } from './team.js';
 import { Ball } from './ball.js';
 
@@ -40,7 +40,7 @@ export class Human {
     this.player = null;
     this.prev = { a: false, b: false, sw: false };
     this.press = null;          // botón de golpeo: { type, phase: 'press'|'manual', t, auto }
-    this.queued = null;         // golpeo decidido esperando a tener el balón al alcance: { type, power, t }
+    this.queued = null;         // golpeo decidido esperando a tener el balón al alcance: { type, power, t, shot }
     this.autoT = Math.random(); // reloj del medidor automático
     this.switchT = 0;
   }
@@ -57,9 +57,10 @@ export class Human {
   // Lo que tarda en llenarse el medidor manual. Lejos de la portería, manualUp (2 s); en posición de
   // chut, mucho menos, y cuanto más cerca, más rápido: delante del portero no hay tiempo.
   fillTime() {
-    if (!this.canShoot) return KICK.manualUp;
+    if (!this.canShoot && !this.press?.shot) return KICK.manualUp;
     const p = this.player, d = Math.hypot(this.team.oppGoalX - p.x, CY - p.y);
-    const f = Math.max(0, Math.min(1, (d - SHOT.fillNearDist) / (SHOT.range - SHOT.fillNearDist)));
+    const ss = shotScale();
+    const f = Math.max(0, Math.min(1, (d - SHOT.fillNearDist * ss) / ((SHOT.range - SHOT.fillNearDist) * ss)));
     return SHOT.fillNear + (SHOT.fillFar - SHOT.fillNear) * f;
   }
 
@@ -134,6 +135,17 @@ export class Human {
     }
     this.restartT = 0;
 
+    // Chut pendiente: si al pulsar estabas en posición de chut y el balón se te ha separado un poco
+    // (sin que nadie más lo toque), el chut no se pierde. Sigue contando la pulsación y, en cuanto
+    // vuelves a tener el balón a tu alcance, chutas con la fuerza y el tipo que habías decidido.
+    // Vale también pulsar en ese momento, con el balón suelto a pocos metros (lo tocaste tú el último).
+    const ballMine = match.state === 'play' && ball.lastTouch === p && (!ball.owner || ball.owner === p) &&
+      dist(p.x, p.y, ball.x, ball.y) < SHOT.pendingDist;
+    const shotNow = (aDown || bDown) && !this.press && this.inShotAngle();
+    if (ballMine && (this.press?.shot || this.queued?.shot || shotNow)) {
+      this.kickInput(match, inp, dt, { aDown, bDown, aUp, bUp }, true);
+      return;
+    }
     this.press = null;
     this.queued = null;
     if (match.state !== 'play') { this.pendingAerial = null; return; }
@@ -178,6 +190,8 @@ export class Human {
     const dBall = Math.hypot(ball.x - p.x, ball.y - p.y);
     return this.team.opponent.players.some(o => {
       const d = Math.hypot(o.x - p.x, o.y - p.y);
+      // (A quien va a sacar no se le puede entrar: primero tiene que golpear.)
+      if (ball.owner?.mustPass) return false;
       return d < PLAYER.tackleRange && (ball.owner === o || (dBall < PLAYER.tackleRange && Math.hypot(ball.x - o.x, ball.y - o.y) < PLAYER.tackleRange));
     });
   }
@@ -205,16 +219,20 @@ export class Human {
   //  pulsación seca → al soltar, golpeo con la fuerza que marcaba el medidor automático al pulsar
   //  mantener       → el medidor lo cargas tú (de flojo a lleno en manualUp s); al soltar golpea y
   //                   el medidor vuelve a su bucle. Si te pasas, baja; al llegar a cero solo das un toque corto.
-  kickInput(match, inp, dt, e) {
+  // loose: el balón se te ha separado un poco; solo cuenta si es un chut a puerta.
+  kickInput(match, inp, dt, e, loose = false) {
     const k = this.press;
     const up = { ground: e.aUp, loft: e.bUp };
 
     if (!k) {
       const type = e.aDown ? 'ground' : e.bDown ? 'loft' : null;
-      if (type) this.press = { type, phase: 'press', t: 0, u: 0, auto: this.autoMeter };
+      // shot: ¿estabas en posición de chut al pulsar? Es lo que decide si será chut a puerta.
+      // (Un saque de banda nunca es un chut a puerta.)
+      const shot = !this.player.throwIn && (this.canShoot || (loose && this.inShotAngle()));
+      if (type && (!loose || shot)) this.press = { type, phase: 'press', t: 0, u: 0, auto: this.autoMeter, shot };
     } else if (k.phase === 'press') {
       k.t += dt; k.u += dt / this.fillTime();
-      if (up[k.type]) { this.queue(k.type, k.auto); this.press = null; }   // pulsación seca
+      if (up[k.type]) { this.queue(k.type, k.auto, k.shot); this.press = null; }   // pulsación seca
       else if (k.t >= KICK.holdTime) k.phase = 'manual';
     } else if (k.phase === 'manual') {
       k.t += dt; k.u += dt / this.fillTime();
@@ -224,7 +242,7 @@ export class Human {
         this.queue('ground', KICK.touchPower);
         this.press = null;
       } else if (up[k.type]) {
-        this.queue(k.type, v);
+        this.queue(k.type, v, k.shot);
         this.press = null;
       }
     }
@@ -234,15 +252,20 @@ export class Human {
     if (q) {
       const p = this.player, ball = match.ball;
       // En posición de chut llega algo más lejos con la pierna: el disparo sale al soltar, sin esperas.
-      const reach = this.canShoot ? SHOT.reach : PLAYER.kickReach;
-      if (Math.hypot(ball.x - p.x, ball.y - p.y) < reach && ball.z < 1) {
+      const reach = this.canShoot || q.shot ? SHOT.reach : PLAYER.kickReach;
+      // En el saque de banda el balón está en las manos, por encima de la cabeza: sale igualmente.
+      if (Math.hypot(ball.x - p.x, ball.y - p.y) < reach && (ball.z < 1 || p.throwIn)) {
         this.queued = null;
-        this.release(match, inp, q.type, q.power);
-      } else if ((q.t += dt) > KICK.queueTime) this.queued = null;
+        this.release(match, inp, q.type, q.power, q.shot);
+      } else if ((q.t += dt) > (q.shot ? SHOT.queueTime : KICK.queueTime)) this.queued = null;
     }
   }
 
-  queue(type, power) { this.queued = { type, power: Math.max(0, Math.min(1, power)), t: 0 }; }
+  // shot: el golpeo se decidió en posición de chut (será chut a puerta aunque al golpear ya no lo esté).
+  queue(type, power, shot = false) {
+    power = Math.max(0, Math.min(1, power));
+    this.queued = { type, power, t: 0, shot: shot && power > SHOT.minPower };
+  }
 
   aimDir(inp) {
     const p = this.player;
@@ -262,7 +285,7 @@ export class Human {
     const gx = this.team.oppGoalX;
     const toGoalX = gx - p.x, toGoalY = CY - p.y;
     const dGoal = Math.hypot(toGoalX, toGoalY);
-    return dGoal < SHOT.range && (p.fx * toGoalX + p.fy * toGoalY) / (dGoal || 1) > SHOT.facing;
+    return dGoal < SHOT.range * shotScale() && (p.fx * toGoalX + p.fy * toGoalY) / (dGoal || 1) > SHOT.facing;
   }
   // ¿Tiene que sacar (y aún no lo ha hecho)? Para el aviso de pantalla.
   get mustTakeRestart() { return !!(this.player?.hasBall && this.player.mustPass); }
@@ -271,9 +294,10 @@ export class Human {
 
   // Plan de un golpeo: velocidad con la que saldría el balón { vx, vy, vz, shot }.
   // Con random = false es el golpeo «limpio», sin errores: el que dibuja la línea de trayectoria.
-  plan(match, inp, type, power, random = true) {
+  // shot fuerza que sea (o no) chut a puerta; si no se indica, depende de la posición de ahora.
+  plan(match, inp, type, power, random = true, shot = this.isShot(power)) {
     const p = this.player, team = this.team;
-    if (!p.throwIn && this.isShot(power)) return { ...this.planShot(match, inp, type, power, random), shot: true };
+    if (!p.throwIn && shot) return { ...this.planShot(match, inp, type, power, random), shot: true };
     let dir = this.aimDir(inp);
     if (power > KICK.assistMin) {
       // Ayuda al pase: si hay un compañero en la dirección apuntada, el balón va hacia él.
@@ -303,12 +327,12 @@ export class Human {
     return { vx, vy, vz, shot: false };
   }
 
-  release(match, inp, type, power) {
+  release(match, inp, type, power, shot = this.isShot(power)) {
     const p = this.player, ball = match.ball;
     // La línea de trayectoria se queda un momento tras el golpeo y se desvanece.
-    const preview = this.trajectory(match, type, power, inp);
-    if (preview) this.trail = { pts: preview, type, shot: this.isShot(power), t: KICK.trailTime, kicker: p };
-    const k = this.plan(match, inp, type, power, true);
+    const preview = this.trajectory(match, type, power, inp, shot, true);
+    if (preview) this.trail = { pts: preview, type, shot, t: KICK.trailTime, kicker: p };
+    const k = this.plan(match, inp, type, power, true, shot);
     ball.kick(k.vx, k.vy, Math.max(0, k.vz), 0);
     ball.lastTouch = p;
     p.hasBall = false; p.mustPass = false; p.throwIn = false; p.carrying = false;
@@ -325,7 +349,7 @@ export class Human {
   planShot(match, inp, type, power, random = true) {
     const ball = match.ball, p = this.player, team = this.team;
     const R = random ? Math.random : () => 0.5;
-    const gx = team.oppGoalX, half = PITCH.goalWidth / 2;
+    const gx = team.oppGoalX, half = FIELD.goalWidth / 2;
     const bx = p.fx, by = p.fy;
     // Punto de la línea de gol al que apunta el cuerpo.
     let ty = null;
@@ -366,7 +390,9 @@ export class Human {
       const along = Math.abs(dx) > 0.15 ? Math.abs((gx - p.x) / dx) : Infinity;
       const D = Math.min(along, Math.hypot(gx - p.x, CY - p.y) + 2, 45);
       const t = Math.max(0.3, Math.min(2.5, D / (v * 0.96)));
-      const [h0, h1] = SHOT.highHeight;
+      // Alturas pensadas para una portería de 2,44 m: en una más baja (fútbol 7) se escalan.
+      const hk = FIELD.goalHeight / PITCH.goalHeight;
+      const [h0, h1] = SHOT.highHeight.map(h => h * hk);
       const h = h0 + R() * (h1 - h0) + (random ? (R() - 0.5) * sigma * 6 : 0);
       vz = (h - ball.z + 0.5 * BALL.gravity * t * t) / t + lift;
     } else {
@@ -410,10 +436,11 @@ export class Human {
 
   // Trayectoria que seguiría el balón con este golpeo (sin errores): lista de puntos [x, y, z].
   // Se simula con la misma física del balón (botes, postes, red) hasta que se para, sale o entra.
-  trajectory(match, type, power, inp = this.lastInp || { x: 0, y: 0 }) {
+  // anyway: dibujarla aunque no tenga el balón (el chut pendiente que sale al recuperarlo).
+  trajectory(match, type, power, inp = this.lastInp || { x: 0, y: 0 }, shot = this.isShot(power), anyway = false) {
     const p = this.player, ball = match.ball;
-    if (!p || !p.hasBall) return null;
-    const k = this.plan(match, inp, type, power, false);
+    if (!p || (!p.hasBall && !anyway)) return null;
+    const k = this.plan(match, inp, type, power, false, shot);
     const b = SIM_BALL;
     // La línea sale siempre del jugador, delante del pie y en la dirección del golpeo
     // (el balón a veces está un poco a un lado o detrás mientras lo controla).

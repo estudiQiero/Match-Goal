@@ -5,7 +5,8 @@ const path = require('path');
 const root = path.resolve(process.argv[2] || path.join(__dirname, '..', 'www'));
 const port = +(process.env.PORT || process.argv[3] || 8080);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
-  '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+  '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2' };
 http.createServer((req, res) => {
   let p = decodeURIComponent(req.url.split('?')[0]);
   if (p.endsWith('/')) p += 'index.html';

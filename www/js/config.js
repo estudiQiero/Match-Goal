@@ -15,6 +15,38 @@ export const PITCH = {
   centerRadius: 9.15,
 };
 
+// Campo de entrenamiento: más pequeño, centrado dentro del estadio (sus líneas se pintan en amarillo
+// encima del campo grande, que no se mueve). Medidas de fútbol 7.
+export const TRAINING_PITCH = {
+  length: 50,
+  width: 32,
+  goalWidth: 6,
+  goalHeight: 2,
+  goalDepth: 1.5,
+  boxDepth: 12,
+  boxWidth: 26,
+  smallBoxDepth: 5,
+  smallBoxWidth: 12,
+  penaltySpot: 9,
+  centerRadius: 6,
+};
+
+// Campo en juego: dónde están las líneas y las porterías del partido actual, en las coordenadas del
+// estadio (PITCH). Con el campo grande coincide con PITCH; con el de entrenamiento es un rectángulo
+// centrado. x0/x1: líneas de fondo (porterías); y0/y1: bandas. El centro es siempre el mismo.
+export const FIELD = {};
+export function setField(small = false) {
+  const s = small ? TRAINING_PITCH : PITCH;
+  Object.assign(FIELD, s, {
+    small,
+    x0: (PITCH.length - s.length) / 2, x1: (PITCH.length + s.length) / 2,
+    y0: (PITCH.width - s.width) / 2, y1: (PITCH.width + s.width) / 2,
+  });
+}
+setField(false);
+// Las distancias de tiro se acortan en el campo pequeño (en el grande, 1; en el de entreno, ≈ 0,67).
+export const shotScale = () => Math.min(1, FIELD.length / 75);
+
 // Alcance de las manos del portero (dentro de su área) según su postura: [distancia, altura] en m.
 // Tumbado tras una estirada solo llega a balones bajos: lo que le pasa por encima, pasa.
 export const KEEPER = {
@@ -40,11 +72,23 @@ export const OUT = {
   settleMin: 0.8,       // segundos mínimos de pausa antes de ir a por el balón
   settleMax: 2.2,       // como mucho, aunque aún ruede
   crowdReturn: 1.5,     // lo que tarda el público en devolver un balón que se fue a la grada
+  spareBall: 0.8,       // en el campo de entrenamiento, lo que tarda en salir otro balón para sacar
   giveUp: 10,           // si en este tiempo no ha llegado al balón (o al punto), se saca igualmente
   fetchSpeed: 1,        // a qué ritmo va a por el balón (fracción de su velocidad): corriendo
   carrySpeed: 0.95,     // y a qué ritmo vuelve con él en las manos: también corriendo
   throwHeight: 2.2,     // saque de banda: el balón por encima de la cabeza
   carryHeight: 1.0,     // llevándolo en los brazos
+};
+
+// Distancia reglamentaria en los saques: hasta que quien saca golpea, los rivales no pueden acercarse
+// más. Si uno se queda dentro más de encroachTime segundos, el árbitro pita y le saca tarjeta amarilla
+// (con la segunda, roja: expulsado). En el campo de entrenamiento, el córner y la falta usan su radio
+// del círculo central.
+export const RESTART = {
+  corner: 9.15,         // córner, falta y saque de puerta (m)
+  throw: 2,             // saque de banda (m)
+  encroachTime: 2.5,    // segundos dentro antes de la tarjeta
+  cardShow: 3,          // segundos que se ve la tarjeta encima del jugador
 };
 
 // Saque de banda con las manos.
@@ -89,16 +133,16 @@ export const PLAYER = {
   // Levantarse del suelo (segundos, al azar entre los dos valores): tirarse a por el balón
   // o caer tiene un precio, aunque recuperes la pelota pierdes tiempo.
   getUp: { slide: [0.8, 1.3], fallen: [0.5, 0.9], dive: [0.5, 0.8] },
-  jumpSpeed: 4.0,
+  jumpSpeed: 4.0,        // velocidad de despegue del salto (≈ 0,8 m de altura)
   // Conducción a toques: el balón nunca va pegado al pie.
   trapTime: 0.25,        // al hacerse con el balón, tiempo que tarda en colocárselo delante
   trapPull: 14,          // fuerza con la que lo atrae (más = más rápido)
   touchReach: 0.6,       // distancia a la que puede tocar el balón al correr
   touchSide: 0.55,       // cuánto puede estar el balón a un lado y aún tocarlo
-  touchCooldown: 0.26,   // tiempo mínimo entre toques
-  touchPush: 1.18,       // el balón sale a esta proporción de su velocidad (algo más rápido que él)
-  loseDist: 2.4,         // si el balón se aleja más que esto, deja de tenerlo
-  kickReach: 1.0,        // distancia a la que puede golpear el balón        // velocidad de despegue del salto (≈ 0,8 m de altura)
+  touchCooldown: 0.35,   // tiempo mínimo entre toques
+  touchPush: 1.30,       // el balón sale a esta proporción de su velocidad (un 30 % más rápido que él)
+  loseDist: 2.2,         // si el balón se aleja más que esto, deja de tenerlo
+  kickReach: 1.0,        // distancia a la que puede golpear el balón
   headReach: 0.9,        // distancia horizontal a la que llega de cabeza
 };
 
@@ -130,6 +174,8 @@ export const SHOT = {
   fillNear: 0.5,        // segundos en llenarse a fillNearDist o menos
   fillNearDist: 10,
   reach: 1.6,           // en posición de chut golpea el balón hasta a esta distancia (sin esperar a alcanzarlo)
+  queueTime: 1.2,       // si pulsas chut y el balón se te ha separado un poco, el chut espera hasta esto a que lo recuperes
+  pendingDist: 4,       // …siempre que el balón no esté a más de esto (y nadie más lo haya tocado)
   facing: 0.6,          // cuánto tiene que mirar el cuerpo a portería (coseno; 1 = de frente)
   assist: 0.65,         // cuánto lleva la ayuda el tiro hacia dentro de los palos (0 a 1)
   inside: 0.5,          // la ayuda apunta a esta distancia por dentro de cada palo (m)
@@ -159,9 +205,9 @@ export const KICK = {
   holdTime: 0.2,         // a partir de aquí la pulsación cuenta como «mantener»
   assistMin: 0.13,       // por debajo de esta fuerza no hay ayuda al pase (es un toque)
   touchPower: 0.02,      // toque cortito si te pasas de fuerza y el medidor vuelve a cero
-  queueTime: 0.4,
+  queueTime: 0.4,        // si el balón no está al alcance, el golpeo espera hasta esto
   autoRestart: 4,        // si te toca sacar y no golpeas en estos segundos, saca el jugador solo
-  trailTime: 0.7,        // la línea de trayectoria se queda esto tras el golpeo, desvaneciéndose        // si el balón no está al alcance, el golpeo espera hasta esto
+  trailTime: 0.7,        // la línea de trayectoria se queda esto tras el golpeo, desvaneciéndose
   headerSpeed: 14,
   volleySpeed: 22,
 };

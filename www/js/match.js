@@ -1,10 +1,13 @@
-import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS } from './config.js';
+import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART } from './config.js';
 import { Ball } from './ball.js';
 import { Team } from './team.js';
 import { sfx } from './sound.js';
 import { Referee, Linesman } from './referee.js';
 
 const L = PITCH.length, W = PITCH.width, CY = W / 2;
+// Líneas, porterías y áreas del campo en juego (el grande o el de entrenamiento); L, W y CY son las
+// del estadio. El centro (L / 2, CY) es el mismo en los dos campos.
+const F = FIELD;
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const OFFSIDE_TOL = 0.3;   // margen (m): «en línea» no es fuera de juego
 const OFFSIDE_FLAG = 3;    // segundos con el banderín en alto
@@ -27,14 +30,22 @@ export class Match {
     this.teams = [this.home, this.away];
     // Entrenamiento: sin tiempo, solo los porteros, tu jugador y quien hayas elegido.
     this.training = opts.training || null;
+    // Campo pequeño de entrenamiento (fútbol 7), dentro del grande.
+    this.small = !!this.training?.small;
+    setField(this.small);
     if (this.training) {
       const keep = (team, idx) => { team.players = team.players.filter(p => p.isGK || idx.includes(p.index)); };
-      keep(this.home, [6, 9].slice(0, 1 + this.training.mates));      // un medio (tú) y, si acaso, un delantero
-      keep(this.away, [2, 3, 1].slice(0, this.training.rivals));        // defensas centrales primero
+      const { mates, rivals } = this.training;
+      // 3 contra 3 (2 compañeros y 3 rivales): un defensa, un medio y un delantero por equipo, para que
+      // los dos ataquen y defiendan. Si no, un medio (tú), si acaso un delantero, y defensas rivales.
+      const full = mates >= 2 && rivals >= 3;
+      keep(this.home, full ? [6, 9, 3] : [6, 9].slice(0, 1 + mates));
+      keep(this.away, full ? [2, 6, 9] : [2, 3, 1].slice(0, rivals));
     }
     this.referee = new Referee();
     // Linieres: uno arriba (mitad derecha) y otro abajo (mitad izquierda).
-    this.linesmen = [new Linesman(-1, 1, 5), new Linesman(1, 0, 6)];
+    // En el campo pequeño no hay linieres (ni fuera de juego).
+    this.linesmen = this.small ? [] : [new Linesman(-1, 1, 5), new Linesman(1, 0, 6)];
     this.offside = null;     // pase en curso con compañeros en fuera de juego: { team, kicker, flagged, last }
     // Desgaste del césped y la cal: celdas de medio metro (con margen fuera del campo).
     // Empieza a cero y crece donde los jugadores pisan corriendo.
@@ -67,6 +78,73 @@ export class Match {
 
   show(text, t = 1.5) { this.message = text; this.messageT = t; }
 
+  // ---------- Distancia en los saques ----------
+
+  // Saque en espera: quien saca tiene el balón y aún no ha golpeado. Mientras, los rivales tienen que
+  // estar a la distancia reglamentaria del balón. { x, y, r, team } o null.
+  get restartGuard() {
+    const o = this.ball.owner;
+    if (!o || !o.mustPass || this.state === 'kickoff' || this.state === 'out') return null;
+    const k = this.restartKind;
+    if (!k || k === 'kickoff') return null;
+    const r = k === 'throw' ? RESTART.throw : this.small ? F.centerRadius : RESTART.corner;
+    return { x: this.ball.x, y: this.ball.y, r, team: o.team, kind: k };
+  }
+
+  // Los rivales que maneja la IA respetan la distancia: si están dentro, salen; si están al borde,
+  // no entran. A quien manejas tú no se le mueve: si te quedas dentro, el árbitro te amonesta.
+  keepRestartDistance(g) {
+    for (const o of g.team.opponent.players) {
+      if (o.human || o.state !== 'normal') continue;
+      const dx = o.x - g.x, dy = o.y - g.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+      if (d < g.r + 0.3) { o.mx = ux; o.my = uy; }
+      else if (d < g.r + 1.5) {
+        const rad = o.mx * ux + o.my * uy;
+        if (rad < 0) { o.mx -= rad * ux; o.my -= rad * uy; }
+      }
+    }
+  }
+
+  // Árbitro: quien se queda dentro de la distancia más de RESTART.encroachTime segundos se lleva
+  // un toque de silbato y una tarjeta amarilla (y lo apartan). Con la segunda amarilla, expulsado.
+  checkEncroach(g, dt) {
+    for (const t of this.teams) for (const o of t.players) {
+      const inside = g && t === g.team.opponent && dist(o.x, o.y, g.x, g.y) < g.r - 0.5;
+      o.encroachT = inside ? (o.encroachT || 0) + dt : 0;
+      if (inside && o.encroachT > RESTART.encroachTime) this.caution(o, g);
+    }
+  }
+
+  caution(p, g) {
+    sfx.whistle(0.5);
+    p.encroachT = 0;
+    p.yellows = (p.yellows || 0) + 1;
+    const red = p.yellows >= 2;
+    p.card = red ? 'red' : 'yellow';
+    p.cardT = RESTART.cardShow;
+    const who = `${p.team.name} · ${p.number}`;
+    if (red) {
+      this.show(`Segunda amarilla: ¡expulsado! (${who})`, 2.5);
+      this.sendOff(p);
+      return;
+    }
+    this.show(`Tarjeta amarilla (${who}): no respeta la distancia`, 2.5);
+    // Lo apartan hasta la distancia.
+    const dx = p.x - g.x, dy = p.y - g.y, d = Math.hypot(dx, dy) || 1;
+    p.place(g.x + dx / d * (g.r + 1), g.y + dy / d * (g.r + 1));
+  }
+
+  // Expulsado: se va del campo y su equipo juega con uno menos.
+  sendOff(p) {
+    const t = p.team;
+    p.hasBall = false;
+    t.players = t.players.filter(q => q !== p);
+    this.sentOff = [...(this.sentOff || []), p];
+    for (const h of this.humans) {
+      if (h.player === p) h.setPlayer(t.nearestTo(p.x, p.y, q => !q.isGK) || t.players[0] || null);
+    }
+  }
+
   // ---------- Saques ----------
 
   setupKickoff(team) {
@@ -79,14 +157,15 @@ export class Match {
         if (p.isGK) { h.x = t.ownGoalX + t.dir * 1.5; h.y = CY; }
         // Fuera del círculo central.
         const dc = dist(h.x, h.y, L / 2, CY);
-        if (dc < PITCH.centerRadius + 0.5) {
-          h.x = L / 2 - t.dir * (PITCH.centerRadius + 0.5);
+        if (dc < F.centerRadius + 0.5) {
+          h.x = L / 2 - t.dir * (F.centerRadius + 0.5);
         }
         p.place(h.x, h.y);
         p.fx = t.dir; p.fy = 0;
         p.hasBall = false; p.mustPass = false;
       }
     }
+    this.restartKind = 'kickoff';
     // En el entrenamiento el saque siempre es tuyo.
     if (this.training) team = this.home;
     const field = team.players.filter(p => !p.isGK);
@@ -118,6 +197,7 @@ export class Match {
     if (o && p !== o.kicker && o.team === p.team && o.flagged.has(p)) { this.callOffside(p, o.flagged.get(p)); return; }
     this.offside = null;
     if (p.restartKick) { p.restartKick = false; return; }
+    if (this.small) return;                                   // en el campo de entrenamiento no hay fuera de juego
     const team = p.team, opp = team.opponent;
     const ballProg = team.progress(this.ball.x);
     const deep = opp.players.map(q => team.progress(q.x)).sort((a, b) => b - a);
@@ -126,7 +206,7 @@ export class Match {
     for (const q of team.players) {
       if (q === p || q.isGK) continue;
       const pr = team.progress(q.x);
-      if (pr > 0.5 && pr > line + OFFSIDE_TOL / L) flagged.set(q, { x: q.x, y: q.y });
+      if (pr > 0.5 && pr > line + OFFSIDE_TOL / F.length) flagged.set(q, { x: q.x, y: q.y });
     }
     if (flagged.size) this.offside = { team, kicker: p, flagged, last: p };
   }
@@ -145,7 +225,7 @@ export class Match {
   callOffside(p, pos) {
     this.offside = null;
     const team = p.team.opponent;
-    const x = Math.max(1, Math.min(L - 1, pos.x)), y = Math.max(1, Math.min(W - 1, pos.y));
+    const x = Math.max(F.x0 + 1, Math.min(F.x1 - 1, pos.x)), y = Math.max(F.y0 + 1, Math.min(F.y1 - 1, pos.y));
     const lm = this.linesmen.find(l => (x >= L / 2) === (l.half === 1));
     if (lm) lm.flagT = OFFSIDE_FLAG;
     const ball = this.ball;
@@ -170,7 +250,7 @@ export class Match {
     else taker = team.nearestTo(x, y, p => !p.isGK);
     if (!taker) {
       team = team.opponent;
-      if (kind === 'corner') { kind = 'goalkick'; taker = team.gk; x = team.ownGoalX + team.dir * 5.5; y = CY; }
+      if (kind === 'corner') { kind = 'goalkick'; taker = team.gk; x = team.ownGoalX + team.dir * F.smallBoxDepth; y = CY; }
       else taker = team.nearestTo(x, y, p => !p.isGK);
     }
     return { kind, team, taker, x, y };
@@ -237,9 +317,11 @@ export class Match {
     o.t += dt;
     if (o.kind === 'freekick') return this.freekickProgress(dt);
     if (o.phase === 'settle') {
-      if (ball.inCrowd) {
+      // En el campo de entrenamiento hay balones de sobra: no se va a buscar el que ha salido, sale
+      // otro enseguida junto al punto del saque (como cuando el público devuelve uno de la grada).
+      if (ball.inCrowd || this.small) {
         // El público lo devuelve: aparece fuera, junto al punto del saque.
-        if ((o.crowdT += dt) > OUT.crowdReturn) {
+        if ((o.crowdT += dt) > (this.small ? OUT.spareBall : OUT.crowdReturn)) {
           const ox = o.x < L / 2 ? -1.2 : 1.2, oy = o.y < CY ? -1.2 : 1.2;
           ball.reset(o.kind === 'throw' ? o.x : o.x + ox, o.kind === 'throw' ? o.y + oy : o.y);
           ball.dead = true;
@@ -334,13 +416,14 @@ export class Match {
     taker.faceTo(kind === 'corner' ? team.oppGoalX - team.dir * 11 : kind === 'freekick' ? team.oppGoalX : L / 2, CY);
     // Saques de banda, de esquina y de puerta: no hay fuera de juego en ese golpeo.
     taker.restartKick = kind === 'throw' || kind === 'corner' || kind === 'goalkick';
+    this.restartKind = kind;
     if (kind === 'freekick') {
       // En la falta, los rivales a 9,15 m del balón.
       for (const o2 of team.opponent.players) {
         const d = dist(o2.x, o2.y, x, y);
-        if (d < PITCH.centerRadius && !o2.isGK) {
-          const k = PITCH.centerRadius / (d || 1);
-          o2.place(x + (o2.x - x) * k, y + (o2.y - y) * k + (d === 0 ? PITCH.centerRadius : 0));
+        if (d < F.centerRadius && !o2.isGK) {
+          const k = F.centerRadius / (d || 1);
+          o2.place(x + (o2.x - x) * k, y + (o2.y - y) * k + (d === 0 ? F.centerRadius : 0));
         }
       }
     }
@@ -366,7 +449,7 @@ export class Match {
     // (un córner a tu favor no tiene sentido en tu propia portería: saque de puerta).
     if (!taker) {
       team = team.opponent;
-      if (kind === 'corner') { kind = 'goalkick'; taker = team.gk; x = team.ownGoalX + team.dir * 5.5; y = CY; }
+      if (kind === 'corner') { kind = 'goalkick'; taker = team.gk; x = team.ownGoalX + team.dir * F.smallBoxDepth; y = CY; }
       else taker = team.nearestTo(x, y, p => !p.isGK);
     }
     ball.reset(x, y);
@@ -385,6 +468,7 @@ export class Match {
     this.state = 'restart';
     this.restartWait = 1.0;
     this.restartTaker = taker;
+    this.restartKind = kind;
     const names = { throw: 'Saque de banda', corner: 'Córner', goalkick: 'Saque de puerta' };
     this.show(names[kind], 1.0);
     this.restartName = names[kind];
@@ -419,6 +503,8 @@ export class Match {
 
   update(dt) {
     if (!(dt > 0)) return;            // un paso nulo o negativo rompe la física (NaN)
+    // El campo en juego es global: si se cambió para otro partido (el de fondo del menú), se repone.
+    if (F.small !== this.small) setField(this.small);
     this.time += dt;
     this.messageT = Math.max(0, this.messageT - dt);
 
@@ -451,6 +537,10 @@ export class Match {
 
     for (const h of this.humans) h.update(this, dt);
     for (const t of this.teams) t.updateAI(this, dt);
+    const guard = this.restartGuard;
+    if (guard) this.keepRestartDistance(guard);
+    this.checkEncroach(guard, dt);
+    for (const p of this.players) if (p.cardT > 0) p.cardT -= dt;
     if (this.state === 'out') this.outMove();
     for (const p of this.players) p.update(dt);
     this.referee.update(dt, this.ball);
@@ -598,7 +688,8 @@ export class Match {
     }
 
     // Robos al poseedor.
-    if (owner && owner.stealCD <= 0 && !(owner.isGK && !owner.mustPass)) {
+    // (Nadie puede quitarle el balón a quien va a sacar: primero tiene que golpear.)
+    if (owner && owner.stealCD <= 0 && !owner.mustPass && !(owner.isGK && !owner.mustPass)) {
       for (const o of owner.team.opponent.players) {
         if (o.state !== 'normal' || o.kickCD > 0) continue;
         if (dist(o.x, o.y, ball.x, ball.y) < 0.8) {
@@ -617,7 +708,7 @@ export class Match {
     // Entradas en plancha.
     for (const p of players) {
       if (p.state !== 'slide' || p.slideHit) continue;
-      if (dist(p.x, p.y, ball.x, ball.y) < 1.1 && ball.z < 0.6 && ball.owner !== p) {
+      if (dist(p.x, p.y, ball.x, ball.y) < 1.1 && ball.z < 0.6 && ball.owner !== p && !ball.owner?.mustPass) {
         if (ball.owner) ball.owner.fall(0.7);
         ball.owner = null;
         const sp = Math.hypot(p.vx, p.vy);
@@ -758,8 +849,8 @@ export class Match {
 
   inOwnBox(p) {
     const t = p.team;
-    return t.progress(p.x) < (PITCH.boxDepth + 0.5) / L &&
-      Math.abs(p.y - CY) < PITCH.boxWidth / 2 + 0.5;
+    return t.progress(p.x) < (F.boxDepth + 0.5) / F.length &&
+      Math.abs(p.y - CY) < F.boxWidth / 2 + 0.5;
   }
 
   handleEvent(ev) {
@@ -781,19 +872,19 @@ export class Match {
     }
     if (ev.type === 'throw') {
       const team = last.opponent;
-      const x = Math.max(1, Math.min(L - 1, ball.x));
-      const y = ball.y < CY ? 0 : W;
+      const x = Math.max(F.x0 + 1, Math.min(F.x1 - 1, ball.x));
+      const y = ball.y < CY ? F.y0 : F.y1;
       this.beginOut('throw', team, x, y);
       return;
     }
     // Línea de fondo.
-    const gx = ev.side === 'left' ? 0 : L;
+    const gx = ev.side === 'left' ? F.x0 : F.x1;
     const defending = this.teams.find(t => t.ownGoalX === gx);
     if (last === defending) {
       const att = defending.opponent;
-      this.beginOut('corner', att, gx === 0 ? 0.5 : L - 0.5, ball.y < CY ? 0.5 : W - 0.5);
+      this.beginOut('corner', att, gx === F.x0 ? F.x0 + 0.5 : F.x1 - 0.5, ball.y < CY ? F.y0 + 0.5 : F.y1 - 0.5);
     } else {
-      this.beginOut('goalkick', defending, gx + defending.dir * 5.5, CY + (ball.y < CY ? -4 : 4));
+      this.beginOut('goalkick', defending, gx + defending.dir * F.smallBoxDepth, CY + (ball.y < CY ? -4 : 4));
     }
   }
 

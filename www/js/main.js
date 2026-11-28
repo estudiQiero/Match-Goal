@@ -5,6 +5,7 @@ import { Human } from './human.js';
 import { Renderer } from './render.js';
 import { makeInput, setupTouch, schemeLabel, KEY_ACTIONS, getKeys, setKeys, resetKeys, keyLabel, rememberLabel, getPadMap, setPadMap, resetPadMap, connectedPads, padPressed } from './input.js';
 import { sfx } from './sound.js';
+import { drawIcon, frameImage, pixelBox, pixelArrow } from './icons.js';
 
 const $ = s => document.querySelector(s);
 const canvas = $('#game');
@@ -66,6 +67,8 @@ fillTeamForm('home');
 fillTeamForm('away');
 $('#mode').value = prefs.mode;
 $('#training').value = prefs.training || '0-0';
+if (!$('#training').value) $('#training').value = '0-0';   // opción guardada que ya no existe
+$('#training-field').value = prefs.trainingField === 'small' ? 'small' : 'big';
 $('#half').value = prefs.halfMinutes;
 $('#difficulty').value = prefs.difficulty;
 $('#sound').checked = prefs.sound;
@@ -96,6 +99,109 @@ function updateModeBoxes() {
 $('#mode').addEventListener('change', () => { updateHelp(); updateModeBoxes(); });
 updateHelp();
 updateModeBoxes();
+
+// ---------- Menú: pantallas con botones de icono ----------
+
+const MODE_NAMES = { '1p': '1 jugador vs. CPU', '2p': '2 jugadores', cpu: 'CPU vs. CPU', training: 'Entrenamiento' };
+// Marcos y botones en pixel art (imágenes pequeñas que el CSS amplía sin suavizar).
+{
+  const root = document.documentElement.style;
+  const url = u => `url(${u})`;
+  root.setProperty('--frame', url(frameImage()));
+  const tile = { line: '#0a0f15', light: '#33475e', shade: '#111a24', fill: '#1c2836' };
+  root.setProperty('--px-btn', url(pixelBox(tile)));
+  root.setProperty('--px-btn-hover', url(pixelBox({ line: '#fff0a0', light: '#3f5672', shade: '#16212d', fill: '#233245' })));
+  root.setProperty('--px-btn-press', url(pixelBox({ ...tile, light: tile.shade, shade: tile.light })));
+  root.setProperty('--px-btn-sel', url(pixelBox({ line: '#ffd23f', light: '#4f6a35', shade: '#18220f', fill: '#2c3a22' })));
+  root.setProperty('--px-primary', url(pixelBox({ line: '#6e5410', light: '#fff0a0', shade: '#b8901a', fill: '#ffd23f' })));
+  root.setProperty('--px-primary-hover', url(pixelBox({ line: '#6e5410', light: '#fff7c8', shade: '#c99f22', fill: '#ffe066' })));
+  root.setProperty('--px-primary-press', url(pixelBox({ line: '#6e5410', light: '#b8901a', shade: '#fff0a0', fill: '#f2c52f' })));
+  root.setProperty('--px-box', url(pixelBox({ line: '#2a3b4e' })));
+  root.setProperty('--px-field', url(pixelBox({ line: '#2f4256', light: '#111a24', shade: '#2a3a4c', fill: '#1b2633' })));
+  root.setProperty('--px-arrow', url(pixelArrow('#9aa6b5')));
+}
+document.querySelectorAll('canvas[data-icon]').forEach(c => drawIcon(c, c.dataset.icon));
+
+function showView(name) {
+  document.querySelectorAll('#menu .view').forEach(v => { v.hidden = v.id !== `view-${name}`; });
+  $('#back').hidden = name === 'home';
+}
+document.querySelectorAll('#menu [data-view]').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+$('#back').addEventListener('click', () => showView('home'));
+
+function refreshMode() {
+  const mode = $('#mode').value;
+  document.querySelectorAll('#menu [data-mode]').forEach(b => b.classList.toggle('selected', b.dataset.mode === mode));
+  $('#mode-summary').textContent = MODE_NAMES[mode];
+}
+document.querySelectorAll('#menu [data-mode]').forEach(b => b.addEventListener('click', () => {
+  $('#mode').value = b.dataset.mode;
+  $('#mode').dispatchEvent(new Event('change'));
+  prefs.mode = b.dataset.mode;
+  savePrefs(prefs);
+}));
+$('#mode').addEventListener('change', refreshMode);
+refreshMode();
+
+function refreshSound() {
+  const on = $('#sound').checked;
+  const tile = $('#sound-tile');
+  drawIcon(tile.querySelector('canvas'), on ? 'sound-on' : 'sound-off');
+  tile.classList.toggle('selected', on);
+  $('#sound-summary').textContent = on ? 'Activado' : 'Desactivado';
+}
+$('#sound-tile').addEventListener('click', () => {
+  $('#sound').checked = !$('#sound').checked;
+  prefs.sound = $('#sound').checked;
+  savePrefs(prefs);
+  sfx.setEnabled(prefs.sound);
+  // Al activarlo, un pitido de prueba: así se sabe al momento si se oye.
+  if (prefs.sound) { sfx.unlock(); sfx.whistle(0.3); }
+  refreshSound();
+});
+refreshSound();
+
+function showControls(which) {
+  $('#ctl-keyboard').hidden = which !== 'keyboard';
+  $('#ctl-pad').hidden = which !== 'pad';
+  document.querySelectorAll('#menu [data-ctl]').forEach(b => b.classList.toggle('selected', b.dataset.ctl === which));
+}
+document.querySelectorAll('#menu [data-ctl]').forEach(b => b.addEventListener('click', () => showControls(b.dataset.ctl)));
+showControls('keyboard');
+
+// Entrenamiento: botones de selección única (círculo pixelado que se rellena con un punto amarillo),
+// creados a partir de las opciones de un select oculto: con quién entrenas y en qué campo.
+const radioGroups = [...document.querySelectorAll('#training-box .radios')].map(box => {
+  const sel = document.getElementById(box.dataset.select);
+  [...sel.options].forEach(o => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'radio';
+    b.setAttribute('role', 'radio');
+    b.dataset.value = o.value;
+    b.innerHTML = `<canvas></canvas><span>${o.textContent}</span>`;
+    b.addEventListener('click', () => {
+      sel.value = o.value;
+      prefs.training = $('#training').value;
+      prefs.trainingField = $('#training-field').value;
+      savePrefs(prefs);
+      refreshTraining();
+    });
+    box.appendChild(b);
+  });
+  return { box, sel };
+});
+function refreshTraining() {
+  for (const { box, sel } of radioGroups) {
+    box.querySelectorAll('.radio').forEach(b => {
+      const on = b.dataset.value === sel.value;
+      b.setAttribute('aria-checked', on);
+      b.classList.toggle('on', on);
+      drawIcon(b.querySelector('canvas'), on ? 'radio-on' : 'radio-off');
+    });
+  }
+}
+refreshTraining();
 
 // ---------- Teclado: redefinir teclas ----------
 
@@ -216,6 +322,7 @@ function startMatch() {
     mode: $('#mode').value, halfMinutes: +$('#half').value,
     difficulty: $('#difficulty').value, sound: $('#sound').checked, home, away,
     training: $('#training').value,
+    trainingField: $('#training-field').value,
   });
   savePrefs(prefs);
   sfx.setEnabled(prefs.sound);
@@ -231,7 +338,7 @@ function startMatch() {
     home: mk(home, mode === 'cpu'),
     away: mk(away, mode !== '2p'),
     training: mode === 'training'
-      ? (([mates, rivals]) => ({ mates, rivals }))($('#training').value.split('-').map(Number))
+      ? (([mates, rivals]) => ({ mates, rivals, small: $('#training-field').value === 'small' }))($('#training').value.split('-').map(Number))
       : null,
   });
 
@@ -295,6 +402,7 @@ function toMenu() {
   paused = true;
   $('#pause').hidden = true;
   $('#menu').hidden = false;
+  showView('home');
   document.body.classList.remove('playing', 'has-human');
 }
 
@@ -308,7 +416,9 @@ window.addEventListener('keydown', e => {
     if (match.state === 'end') return toMenu();
     if (paused) closePause(); else openPause();
   }
-  if (!match && e.code === 'Enter' && !$('#menu').hidden) startMatch();
+  // Intro empieza el partido, salvo si está sobre un botón o un campo del menú (ahí lo pulsa).
+  const tag = document.activeElement?.tagName;
+  if (!match && e.code === 'Enter' && !$('#menu').hidden && !['BUTTON', 'SELECT', 'INPUT'].includes(tag)) startMatch();
 });
 canvas.addEventListener('pointerdown', () => { if (match?.state === 'end') toMenu(); });
 
@@ -363,6 +473,41 @@ function drawAttract(dt) {
 }
 
 requestAnimationFrame(frame);
+
+// ---------- Sonido del menú ----------
+
+// Clic en cualquier botón del menú o de la pausa.
+for (const id of ['#menu', '#pause']) {
+  $(id).addEventListener('click', e => { if (e.target.closest('button')) sfx.click(); });
+}
+
+// Al abrir el juego: tres pitidos y el público. Se espera un segundo a que esté todo cargado. El
+// navegador no deja sonar nada hasta que la persona pulsa algo: si aún no se puede, suena con el
+// primer clic o la primera tecla.
+let introDone = false;
+function playIntro() {
+  if (introDone || !prefs.sound) return;
+  introDone = true;
+  sfx.setEnabled(true);
+  sfx.intro();
+}
+// Safari deja el audio «suspendido» para siempre si se crea antes de que la persona pulse algo:
+// allí solo se intenta si ya ha habido una pulsación en la página.
+const isSafari = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
+function tryIntro() {
+  if (introDone || !prefs.sound) return;
+  if (isSafari && !navigator.userActivation?.hasBeenActive) return;
+  sfx.unlock();
+  setTimeout(() => { if (sfx.running) playIntro(); }, 150);
+}
+const GESTURES = ['pointerdown', 'mousedown', 'click', 'keydown', 'touchend'];
+const firstGesture = () => {
+  if (!introDone) { sfx.unlock(); playIntro(); }
+  for (const ev of GESTURES) window.removeEventListener(ev, firstGesture, true);
+};
+for (const ev of GESTURES) window.addEventListener(ev, firstGesture, true);
+if (document.readyState === 'complete') setTimeout(tryIntro, 1000);
+else window.addEventListener('load', () => setTimeout(tryIntro, 1000));
 
 // Exponer para depuración.
 window.matchGoal = { renderer, get match() { return match || demo; } };

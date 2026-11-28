@@ -1,4 +1,4 @@
-// Modo entrenamiento: solo, con 1 compañero o contra 1, 2 o 3 rivales; siempre con porteros y sin tiempo.
+// Modo entrenamiento: solo, con 1 compañero, contra 1 o 2 rivales, o 3 contra 3; siempre con porteros y sin tiempo.
 globalThis.window = {};
 const { Match } = await import('../www/js/match.js');
 const { Human } = await import('../www/js/human.js');
@@ -7,8 +7,8 @@ let fails = 0;
 const check = (ok, msg) => { console.log((ok ? 'OK    ' : 'FALLO ') + msg); if (!ok) fails++; };
 const DT = 1 / 120;
 
-for (const [mates, rivals] of [[0, 0], [1, 0], [0, 1], [0, 2], [0, 3]]) {
-  const label = mates ? `con ${mates} compañero` : rivals ? `contra ${rivals} rival${rivals > 1 ? 'es' : ''}` : 'solo';
+for (const [mates, rivals] of [[0, 0], [1, 0], [0, 1], [0, 2], [2, 3]]) {
+  const label = mates >= 2 ? `${mates + 1} contra ${rivals}` : mates ? `con ${mates} compañero` : rivals ? `contra ${rivals} rival${rivals > 1 ? 'es' : ''}` : 'solo';
   const m = new Match({ halfMinutes: 1, training: { mates, rivals },
     home: { name: 'A', color: COLORS[0], cpu: false, skill: 1, formation: '4-4-2' },
     away: { name: 'B', color: COLORS[1], cpu: true, skill: 1, formation: '4-3-3' } });

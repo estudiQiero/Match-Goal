@@ -7,6 +7,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#0f1720">
   <title>Match Goal</title>
+  <link rel="preload" href="fonts/PixelCode.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -14,93 +15,136 @@
 
   <!-- Menú principal -->
   <div id="menu" class="overlay">
-    <div class="panel">
-      <h1>Match Goal</h1>
-      <p class="sub">Fútbol arcade · vista lateral</p>
+    <div class="panel pixel-frame">
+      <h1 class="menu-title">Match Goal</h1>
 
-      <div class="row">
-        <label>Modo
-          <select id="mode">
-            <option value="1p">1 jugador contra la CPU</option>
-            <option value="2p">2 jugadores</option>
-            <option value="cpu">CPU contra CPU</option>
-            <option value="training">Entrenamiento</option>
-          </select>
-        </label>
-        <label id="training-box" hidden>Entrenamiento
-          <select id="training">
-            <option value="0-0">Solo (sin rivales)</option>
-            <option value="1-0">Con 1 compañero para pasar</option>
-            <option value="0-1">Contra 1 rival</option>
-            <option value="0-2">Contra 2 rivales</option>
-            <option value="0-3">Contra 3 rivales</option>
-          </select>
-        </label>
-        <label id="half-box">Duración de cada parte
-          <select id="half">
-            <option value="2">2 min</option>
-            <option value="3">3 min</option>
-            <option value="5">5 min</option>
-            <option value="8">8 min</option>
-          </select>
-        </label>
-        <label>Dificultad CPU
-          <select id="difficulty">
-            <option value="facil">Fácil</option>
-            <option value="normal">Normal</option>
-            <option value="dificil">Difícil</option>
-          </select>
-        </label>
-        <label class="check"><input type="checkbox" id="sound"> Sonido</label>
-      </div>
+      <!-- Valores que usa el juego (se cambian con los botones de abajo) -->
+      <select id="mode" hidden>
+        <option value="1p">1 jugador vs. CPU</option>
+        <option value="2p">2 jugadores</option>
+        <option value="cpu">CPU vs. CPU</option>
+        <option value="training">Entrenamiento</option>
+      </select>
+      <input type="checkbox" id="sound" hidden>
 
-      <div class="pad-box">
-        <p class="pad-status"><b>Teclado</b></p>
-        <p id="keys-status" class="pad-status"></p>
-        <div class="buttons">
-          <button id="keys-p1" type="button">Redefinir teclas · Jugador 1</button>
-          <button id="keys-p2" type="button">Redefinir teclas · Jugador 2</button>
-          <button id="keys-reset" type="button">Teclas por defecto</button>
+      <!-- Pantalla principal: cuatro botones con icono -->
+      <section id="view-home" class="view">
+        <div class="tiles four">
+          <button type="button" class="tile" data-view="mode"><canvas data-icon="ball"></canvas><span>Modo de juego</span><small id="mode-summary"></small></button>
+          <button type="button" class="tile" data-view="controls"><canvas data-icon="pad"></canvas><span>Controles</span><small>Teclado y mando</small></button>
+          <button type="button" class="tile" data-view="options"><canvas data-icon="shirt"></canvas><span>Opciones</span><small>Equipos y partido</small></button>
+          <button type="button" class="tile" id="sound-tile"><canvas data-icon="sound-on"></canvas><span>Sonido</span><small id="sound-summary">Activado</small></button>
         </div>
-        <p id="keys-prompt" class="pad-prompt" hidden></p>
-      </div>
+      </section>
 
-      <div class="pad-box">
-        <p id="pad-status" class="pad-status">Mando: no detectado (conéctalo y pulsa cualquier botón)</p>
-        <div class="buttons">
-          <button id="pad-assign" type="button">Asignar botones del mando</button>
-          <button id="pad-reset" type="button">Botones por defecto</button>
+      <!-- Modo de juego -->
+      <section id="view-mode" class="view" hidden>
+        <h2 class="view-title">Modo de juego</h2>
+        <div class="tiles two">
+          <button type="button" class="tile" data-mode="1p"><canvas data-icon="vs-cpu"></canvas><span>1 jugador vs. CPU</span></button>
+          <button type="button" class="tile" data-mode="2p"><canvas data-icon="two-players"></canvas><span>2 jugadores</span></button>
+          <button type="button" class="tile" data-mode="cpu"><canvas data-icon="cpu-cpu"></canvas><span>CPU vs. CPU</span></button>
+          <button type="button" class="tile" data-mode="training"><canvas data-icon="cone"></canvas><span>Entrenamiento</span></button>
         </div>
-        <p id="pad-prompt" class="pad-prompt" hidden></p>
-      </div>
+        <div class="row center">
+          <div id="training-box" class="radio-box" hidden>
+            <h3 class="radio-title">Entrenamiento</h3>
+            <select id="training" hidden>
+              <option value="0-0">Solo (sin rivales)</option>
+              <option value="1-0">Con 1 compañero para pasar</option>
+              <option value="0-1">Contra 1 rival</option>
+              <option value="0-2">Contra 2 rivales</option>
+              <option value="2-3">3 vs. 3</option>
+            </select>
+            <div class="radios" role="radiogroup" aria-label="Entrenamiento" data-select="training"></div>
+            <h3 class="radio-title">Campo</h3>
+            <select id="training-field" hidden>
+              <option value="big">Campo grande</option>
+              <option value="small">Campo de entreno</option>
+            </select>
+            <div class="radios" role="radiogroup" aria-label="Campo" data-select="training-field"></div>
+          </div>
+        </div>
+      </section>
 
-      <div class="teams">
-        <fieldset data-team="home">
-          <legend>Local</legend>
-          <label>Nombre <input name="name" maxlength="14"></label>
-          <label>Color <select name="color"></select></label>
-          <label>Formación <select name="formation"></select></label>
-          <label>Mentalidad <select name="mentality"></select></label>
-          <label>Pases <select name="passing"></select></label>
-        </fieldset>
-        <fieldset data-team="away">
-          <legend>Visitante</legend>
-          <label>Nombre <input name="name" maxlength="14"></label>
-          <label>Color <select name="color"></select></label>
-          <label>Formación <select name="formation"></select></label>
-          <label>Mentalidad <select name="mentality"></select></label>
-          <label>Pases <select name="passing"></select></label>
-        </fieldset>
-      </div>
+      <!-- Controles -->
+      <section id="view-controls" class="view" hidden>
+        <h2 class="view-title">Controles</h2>
+        <div class="tiles two">
+          <button type="button" class="tile" data-ctl="keyboard"><canvas data-icon="keyboard"></canvas><span>Teclado</span></button>
+          <button type="button" class="tile" data-ctl="pad"><canvas data-icon="joystick"></canvas><span>Mando</span></button>
+        </div>
+        <div class="pad-box" id="ctl-keyboard">
+          <p id="keys-status" class="pad-status"></p>
+          <div class="buttons">
+            <button id="keys-p1" type="button">Redefinir teclas · Jugador 1</button>
+            <button id="keys-p2" type="button">Redefinir teclas · Jugador 2</button>
+            <button id="keys-reset" type="button">Teclas por defecto</button>
+          </div>
+          <p id="keys-prompt" class="pad-prompt" hidden></p>
+          <div id="help" class="help"></div>
+        </div>
+        <div class="pad-box" id="ctl-pad" hidden>
+          <p id="pad-status" class="pad-status">Mando: no detectado (conéctalo y pulsa cualquier botón)</p>
+          <div class="buttons">
+            <button id="pad-assign" type="button">Asignar botones del mando</button>
+            <button id="pad-reset" type="button">Botones por defecto</button>
+          </div>
+          <p id="pad-prompt" class="pad-prompt" hidden></p>
+        </div>
+      </section>
 
-      <div id="help" class="help"></div>
-      <button id="play" class="primary">Jugar</button>
+      <!-- Opciones -->
+      <section id="view-options" class="view" hidden>
+        <h2 class="view-title">Opciones</h2>
+        <div class="row center">
+          <label id="half-box">Duración de cada parte
+            <select id="half">
+              <option value="2">2 min</option>
+              <option value="3">3 min</option>
+              <option value="5">5 min</option>
+              <option value="8">8 min</option>
+            </select>
+          </label>
+          <label>Dificultad CPU
+            <select id="difficulty">
+              <option value="facil">Fácil</option>
+              <option value="normal">Normal</option>
+              <option value="dificil">Difícil</option>
+            </select>
+          </label>
+        </div>
+        <div class="teams">
+          <fieldset data-team="home">
+            <legend>Local</legend>
+            <label>Nombre <input name="name" maxlength="14"></label>
+            <label>Color <select name="color"></select></label>
+            <label>Formación <select name="formation"></select></label>
+            <label>Mentalidad <select name="mentality"></select></label>
+            <label>Pases <select name="passing"></select></label>
+          </fieldset>
+          <fieldset data-team="away">
+            <legend>Visitante</legend>
+            <label>Nombre <input name="name" maxlength="14"></label>
+            <label>Color <select name="color"></select></label>
+            <label>Formación <select name="formation"></select></label>
+            <label>Mentalidad <select name="mentality"></select></label>
+            <label>Pases <select name="passing"></select></label>
+          </fieldset>
+        </div>
+      </section>
+
+      <!-- Navegación: Volver a la izquierda (solo dentro de una sección), Jugar a la derecha -->
+      <nav class="menu-nav">
+        <button type="button" id="back" aria-label="Volver" title="Volver" hidden><canvas data-icon="arrow-left"></canvas></button>
+        <button type="button" id="play" class="primary"><canvas data-icon="ball"></canvas><span>Jugar</span></button>
+      </nav>
     </div>
   </div>
 
   <!-- Pausa -->
   <div id="pause" class="overlay" hidden>
-    <div class="panel">
+    <div class="panel pixel-frame">
       <h2>Pausa · Tácticas</h2>
       <p id="pause-stats" class="sub"></p>
       <div id="pause-teams" class="teams"></div>
@@ -111,7 +155,7 @@
     </div>
   </div>
 
-  <button id="pause-btn" aria-label="Pausa">II</button>
+  <button id="pause-btn" aria-label="Pausa" title="Pausa"><canvas data-icon="pause"></canvas></button>
 
   <!-- Controles táctiles -->
   <div id="touch">

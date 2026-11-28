@@ -1,4 +1,4 @@
-import { PITCH, PLAYER, WALLS } from './config.js';
+import { PITCH, PLAYER, WALLS, FIELD, RESTART } from './config.js';
 import { WEAR_CELL, WEAR_PAD, WEAR_W, WEAR_H } from './match.js';
 import { drawPixelText, pixelTextWidth } from './pixelfont.js';
 import { playerSprite, kitFor, pickDir, hasAnim, frameCount, SPRITE_H, ANIM_FPS } from './sprites.js';
@@ -73,6 +73,8 @@ const BALL_GREYS = ['#ffffff', '#ebebe8', '#cfd0cf', '#a9abab'];
 const BALL_PATCH_GREYS = ['#b9bbba', '#a5a7a6', '#8f9291', '#7a7d7c'];
 const BALL_PATCHES = [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]].map(v => v.map(c => c / Math.sqrt(3)));
 const LINE_RGB = [214, 226, 206];
+// Líneas del campo de entrenamiento: amarillas, pintadas encima del campo grande.
+const TRAIN_RGB = [246, 206, 52];
 const MIN_DEPTH = 3;
 // Metros de suelo que se ven por debajo de la banda cercana cuando la jugada está allí
 // (espacio para los banquillos).
@@ -194,9 +196,10 @@ export class Renderer {
 
     // Objetos ordenados por profundidad (más lejos primero).
     const items = [];
-    for (const g of [0, L]) {
-      items.push({ y: CY - PITCH.goalWidth / 2 - 0.05, draw: () => this.goalBack(g) });
-      items.push({ y: CY + PITCH.goalWidth / 2 + 0.05, draw: () => this.goalFront(g) });
+    // Porterías: las del campo en juego (en el de entrenamiento, en sus líneas amarillas).
+    for (const g of [FIELD.x0, FIELD.x1]) {
+      items.push({ y: CY - FIELD.goalWidth / 2 - 0.05, draw: () => this.goalBack(g) });
+      items.push({ y: CY + FIELD.goalWidth / 2 + 0.05, draw: () => this.goalFront(g) });
     }
     for (const p of [...match.players, ref, ...(match.linesmen || [])]) if (p.y < near) items.push({ y: p.y, draw: () => this.player(p) });
     // Vallas publicitarias: cada panel ordenado en profundidad con los jugadores.
@@ -254,8 +257,8 @@ export class Renderer {
 
   // Pinta las líneas guardadas en la imagen de baja resolución, píxel a píxel (píxeles gordos),
   // con algunos tramos desgastados y un borde suave que las funde con el césped.
-  pixelLines(img) {
-    const d = img.data, w = img.width, h = img.height, [r, g, b] = LINE_RGB;
+  pixelLines(img, rgb = LINE_RGB) {
+    const d = img.data, w = img.width, h = img.height, [r, g, b] = rgb;
     const ink = new Float32Array(w * h);           // cuánta línea hay en cada píxel (0..1)
     const plot = (x, y, t, s) => {
       for (let yy = y; yy < y + t; yy++) for (let xx = x; xx < x + t; xx++) {
@@ -394,26 +397,16 @@ export class Renderer {
 
     // Líneas: se recogen y se pintan píxel a píxel.
     this.segs = []; this.dots = [];
-    this.line([[0, 0], [L, 0], [L, W], [0, W], [0, 0]]);
-    this.line([[L / 2, 0], [L / 2, W]]);
-    for (const [gx, d] of [[0, 1], [L, -1]]) {
-      const bw = PITCH.boxWidth / 2, sw = PITCH.smallBoxWidth / 2;
-      this.line([[gx, CY - bw], [gx + d * PITCH.boxDepth, CY - bw], [gx + d * PITCH.boxDepth, CY + bw], [gx, CY + bw]]);
-      this.line([[gx, CY - sw], [gx + d * PITCH.smallBoxDepth, CY - sw], [gx + d * PITCH.smallBoxDepth, CY + sw], [gx, CY + sw]]);
-      const px = gx + d * PITCH.penaltySpot;
-      this.dot(px, CY);
-      const th = Math.acos((PITCH.boxDepth - PITCH.penaltySpot) / PITCH.centerRadius);
-      if (d > 0) this.arc(px, CY, PITCH.centerRadius, -th, th);
-      else this.arc(px, CY, PITCH.centerRadius, Math.PI - th, Math.PI + th);
-    }
-    this.arc(L / 2, CY, PITCH.centerRadius, 0, Math.PI * 2);
-    this.dot(L / 2, CY);
-    for (const [x, y, a0] of [[0, 0, 0], [L, 0, Math.PI / 2], [L, W, Math.PI], [0, W, -Math.PI / 2]]) {
-      this.arc(x, y, 1, a0, a0 + Math.PI / 2);
-    }
+    this.fieldLines(PITCH, 0, 0);
     const img = c.getImageData(0, 0, lw, lh);
     this.grassGrain(img);
     this.pixelLines(img);
+    // Campo de entrenamiento: sus líneas, en amarillo, encima del campo grande.
+    if (FIELD.small) {
+      this.segs = []; this.dots = [];
+      this.fieldLines(FIELD, FIELD.x0, FIELD.y0);
+      this.pixelLines(img, TRAIN_RGB);
+    }
     this.pixelShadows(img, shadows);
     c.putImageData(img, 0, 0);
 
@@ -421,6 +414,38 @@ export class Renderer {
     main.imageSmoothingEnabled = false;
     main.drawImage(this.low, 0, 0, lw * PIXEL, lh * PIXEL);
     main.imageSmoothingEnabled = true;
+  }
+
+  // Las líneas de un campo (medidas m) con su esquina en (x0, y0): bandas, fondo, medio campo,
+  // áreas, puntos de penalti con su semicírculo, círculo central y cuartos de círculo de los córners.
+  fieldLines(m, x0, y0) {
+    const x1 = x0 + m.length, y1 = y0 + m.width, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    this.line([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
+    this.line([[cx, y0], [cx, y1]]);
+    for (const [gx, d] of [[x0, 1], [x1, -1]]) {
+      const bw = m.boxWidth / 2, sw = m.smallBoxWidth / 2;
+      this.line([[gx, cy - bw], [gx + d * m.boxDepth, cy - bw], [gx + d * m.boxDepth, cy + bw], [gx, cy + bw]]);
+      this.line([[gx, cy - sw], [gx + d * m.smallBoxDepth, cy - sw], [gx + d * m.smallBoxDepth, cy + sw], [gx, cy + sw]]);
+      const px = gx + d * m.penaltySpot;
+      this.dot(px, cy);
+      const r = m.centerRadius, th = Math.acos(Math.min(1, (m.boxDepth - m.penaltySpot) / r));
+      if (d > 0) this.arc(px, cy, r, -th, th);
+      else this.arc(px, cy, r, Math.PI - th, Math.PI + th);
+    }
+    this.arc(cx, cy, m.centerRadius, 0, Math.PI * 2);
+    this.dot(cx, cy);
+    for (const [x, y, a0] of [[x0, y0, 0], [x1, y0, Math.PI / 2], [x1, y1, Math.PI], [x0, y1, -Math.PI / 2]]) {
+      this.arc(x, y, 1, a0, a0 + Math.PI / 2);
+    }
+    // Marcas de distancia del córner: fuera del campo, a la distancia reglamentaria del cuarto de
+    // círculo (9,15 m; en el campo de entreno, su radio del círculo central), en la línea de fondo y
+    // en la banda, en ángulo recto con ellas. Indican hasta dónde pueden acercarse los defensores.
+    const md = 1 + (m === PITCH ? RESTART.corner : m.centerRadius), off = 0.3, len = 0.6;
+    for (const [x, sx] of [[x0, 1], [x1, -1]]) for (const [y, sy] of [[y0, 1], [y1, -1]]) {
+      // En la línea de fondo (por fuera, hacia atrás) y en la banda (por fuera, hacia afuera).
+      this.line([[x - sx * off, y + sy * md], [x - sx * (off + len), y + sy * md]]);
+      this.line([[x + sx * md, y - sy * off], [x + sx * md, y - sy * (off + len)]]);
+    }
   }
 
   dot(x, y) {
@@ -482,10 +507,10 @@ export class Renderer {
   // ---------- Porterías ----------
 
   goalPts(gx) {
-    const o = gx === 0 ? -1 : 1;
+    const o = gx < L / 2 ? -1 : 1;
     return {
-      y1: CY - PITCH.goalWidth / 2, y2: CY + PITCH.goalWidth / 2,
-      H: PITCH.goalHeight, bx: gx + o * PITCH.goalDepth,
+      y1: CY - FIELD.goalWidth / 2, y2: CY + FIELD.goalWidth / 2,
+      H: FIELD.goalHeight, bx: gx + o * FIELD.goalDepth,
       P: (x, y, z) => this.P(x, y, z).slice(0, 2),
     };
   }
@@ -558,7 +583,7 @@ export class Renderer {
 
   post(gx, y) {
     const c = this.ctx;
-    const a = this.P(gx, y, 0), b = this.P(gx, y, PITCH.goalHeight);
+    const a = this.P(gx, y, 0), b = this.P(gx, y, FIELD.goalHeight);
     c.strokeStyle = '#f4f4f4';
     c.lineWidth = Math.max(2, a[2] * 0.12);
     c.lineCap = 'round';
@@ -610,6 +635,16 @@ export class Renderer {
     // Todos los jugadores con el mismo tamaño de píxel, estén cerca o lejos.
     c.drawImage(spr.canvas, -spr.ax * PIXEL, -spr.ay * PIXEL, spr.canvas.width * PIXEL, spr.canvas.height * PIXEL);
     c.restore();
+
+    // Tarjeta (amarilla o roja) encima de la cabeza del jugador amonestado durante unos segundos.
+    if (p.cardT > 0) {
+      const cw = 4 * PIXEL, ch = 6 * PIXEL;
+      const cx = Math.round(x) - cw / 2, cy = Math.round(y) - lift - (SPRITE_H + 12) * PIXEL;
+      c.fillStyle = '#1b1b1b';
+      c.fillRect(cx - PIXEL, cy - PIXEL, cw + 2 * PIXEL, ch + 2 * PIXEL);
+      c.fillStyle = p.card === 'red' ? '#e8332a' : '#ffd23f';
+      c.fillRect(cx, cy, cw, ch);
+    }
 
     // Linier con el banderín en alto (fuera de juego): un mástil y una bandera de cuadros, por
     // encima de la cabeza, hacia el lado del campo.
@@ -769,15 +804,22 @@ export class Renderer {
       c.fillRect(bx, by + (TH + 1) * PIXEL, w, PIXEL);
     }
 
-    // En posición de chutar a puerta (cerca y encarando la portería): un punto rojo, como la línea
-    // del chut, a la derecha del medidor. Se apaga en cuanto sale del ángulo o de la distancia de tiro.
-    if (h.canShoot) {
-      const S = 5;                                        // lado en píxeles de dibujo (como el alto del medidor)
-      const dx = bx + w + 2 * PIXEL, dy = by + Math.round((TH - S) / 2) * PIXEL;
-      c.fillStyle = 'rgb(22,62,26)';
-      c.fillRect(dx - PIXEL, dy - PIXEL, (S + 2) * PIXEL, (S + 2) * PIXEL);
-      c.fillStyle = 'rgb(255,59,48)';
-      c.fillRect(dx, dy, S * PIXEL, S * PIXEL);
+    // En posición de chutar a puerta (cerca y encarando la portería): un círculo rojo de píxeles,
+    // como la línea del chut, a la derecha del medidor. Se apaga en cuanto sale del ángulo o de la
+    // distancia de tiro (o sigue encendido mientras espera un chut ya pulsado).
+    if (h.canShoot || h.press?.shot || h.queued?.shot) {
+      const S = 5;                                        // diámetro en píxeles de dibujo (como el alto del medidor)
+      const cx = bx + w + 2 * PIXEL + (S * PIXEL) / 2, cy = by + (TH * PIXEL) / 2;
+      // Disco de píxeles: ancho de cada fila (5 → 3·5·5·5·3; con el borde, 7 → 3·5·7·7·7·5·3).
+      const ROWS = { 5: [3, 5, 5, 5, 3], 7: [3, 5, 7, 7, 7, 5, 3] };
+      const disc = (d, color) => {
+        c.fillStyle = color;
+        ROWS[d].forEach((n, j) => {
+          c.fillRect(snap(cx - (n * PIXEL) / 2), snap(cy - (d * PIXEL) / 2) + j * PIXEL, n * PIXEL, PIXEL);
+        });
+      };
+      disc(S + 2, 'rgb(22,62,26)');
+      disc(S, 'rgb(255,59,48)');
     }
   }
 
