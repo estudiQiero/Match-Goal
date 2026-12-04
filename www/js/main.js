@@ -433,6 +433,10 @@ function pollPadStart() {
 
 // ---------- Bucle ----------
 
+// Móvil en vertical: sale el aviso de «Gira el móvil» (CSS) y el partido se para. Al girarlo
+// vuelve a correr solo.
+const portrait = matchMedia('(orientation: portrait) and (pointer: coarse)');
+
 function frame(t) {
   // Se pide el siguiente fotograma lo primero: si algo falla en este, el juego no se queda congelado.
   requestAnimationFrame(frame);
@@ -442,7 +446,7 @@ function frame(t) {
   pollPadStart();
   pollPadMenu();
   if (match) {
-    if (!paused) {
+    if (!paused && !portrait.matches) {
       // Pasos fijos para que la física sea estable.
       const steps = Math.ceil(dt / (1 / 120));
       for (let i = 0; i < steps; i++) match.update(dt / steps);

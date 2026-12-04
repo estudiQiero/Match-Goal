@@ -4,7 +4,27 @@ import { drawPixelText, pixelTextWidth } from './pixelfont.js';
 import { playerSprite, kitFor, pickDir, hasAnim, frameCount, SPRITE_H, ANIM_FPS } from './sprites.js';
 
 // Tamaño del píxel del sprite en pantalla (px CSS por píxel del dibujo). ×2 = «pixel gordo».
-const PIXEL = 2;
+// Se recalcula en resize() según la pantalla (ver pixelSize): 2 en un Mac, menos en un móvil,
+// para que siempre se vea un trozo de campo parecido. Mientras se dibuja el marcador vale lo
+// que diga hudPx (las letras no pueden encoger tanto).
+let PIXEL = 2;
+const MAX_PIXEL = 2;
+// Pantalla de referencia: con ×2 caben a lo ancho unos 24 m de campo (720 px CSS por cada ×1)
+// y la altura de un portátil (360 px CSS por cada ×1).
+const REF_W = 720, REF_H = 360;
+
+// Tamaño del píxel gordo para una pantalla de w × h px CSS con dpr píxeles físicos por px CSS:
+// el mayor que deja ver el trozo de campo de referencia, sin pasar de MAX_PIXEL y ajustado a un
+// número entero de píxeles físicos (así el pixel art sigue nítido, sin bordes borrosos).
+export function pixelSize(w, h, dpr) {
+  const want = Math.min(MAX_PIXEL, w / REF_W, h / REF_H);
+  const dev = Math.max(Math.max(1, Math.round(dpr)), Math.round(want * dpr));   // mínimo: 1 px CSS
+  return dev / dpr;
+}
+// Las letras y paneles del marcador: como el campo, pero nunca menos de 1,5 px CSS.
+export function hudSize(px, dpr) {
+  return Math.max(px, Math.round(1.5 * dpr) / dpr);
+}
 // Por debajo de esta velocidad (m/s) el jugador anda; por encima, corre.
 const WALK_MAX = 3.4;
 const STRIDE = { andar: 1.5, correr: 2.4 };
@@ -105,6 +125,8 @@ export class Renderer {
     this.canvas.style.width = this.w + 'px';
     this.canvas.style.height = this.h + 'px';
     this.dpr = dpr;
+    PIXEL = this.px = pixelSize(this.w, this.h, dpr);
+    this.hudPx = hudSize(this.px, dpr);
     // Píxeles por metro en el punto que mira la cámara: los que hacen que el jugador
     // (SPRITE_H píxeles de dibujo = PLAYER.height metros) se vea a PIXEL px por píxel.
     // En un Mac de 1440 px caben unos 24 m de campo.
@@ -212,8 +234,10 @@ export class Renderer {
 
     for (const h of humans) { const line = h.previewLine?.(match); if (line) this.trajectoryLine(line); }
     for (const h of humans) if (h.player && h.player.y < near) this.humanMarker(h);
+    PIXEL = this.hudPx;            // flechas del borde y marcador, con su propio tamaño de píxel
     this.edgeDots(match);
     this.hud(match, humans);
+    PIXEL = this.px;
   }
 
   // ---------- Campo ----------

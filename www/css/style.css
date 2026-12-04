@@ -326,3 +326,26 @@ select:focus-visible, input:focus-visible { border-image-source: var(--px-btn-ho
 
 /* Panel de pausa con el mismo marco pixelado que el menú. */
 #pause .panel { border-radius: 0; }
+
+/* ---------- Móvil en vertical: «Gira el móvil» ----------
+   Solo en pantallas táctiles (un Mac con la ventana estrecha no lo muestra). El juego se para
+   mientras sale (ver main.js). */
+#rotate {
+  display: none;
+  position: fixed; inset: 0; z-index: 100;
+  place-content: center; justify-items: center; gap: 14px;
+  background: #0f1720; color: #f4f4ec; text-align: center; padding: 24px;
+}
+#rotate canvas {
+  width: 96px; height: 96px; image-rendering: pixelated; margin-bottom: 18px;
+  animation: rotate-phone 2.4s steps(1) infinite;
+}
+#rotate p { margin: 0; font-size: 22px; color: #ffd23f; }
+#rotate small { font-size: 13px; opacity: 0.8; }
+@keyframes rotate-phone {
+  0% { transform: rotate(0deg); }
+  50% { transform: rotate(-90deg); }
+}
+@media (orientation: portrait) and (pointer: coarse) {
+  #rotate { display: grid; }
+}
