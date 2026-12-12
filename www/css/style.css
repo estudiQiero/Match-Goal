@@ -175,6 +175,18 @@ body:not(.playing) #touch, body:not(.has-human) #touch { display: none; }
 }
 .btn-b { margin-bottom: 50px; background: rgba(79, 209, 255, 0.3); border-color: rgba(79, 209, 255, 0.7); }
 .btn.on { filter: brightness(1.6); }
+/* Botones pequeños en los huecos: correr encima de RASO, cambio de jugador debajo de ALTO. */
+.btns { position: fixed; }
+.btn-small {
+  position: absolute;
+  width: 52px;
+  height: 52px;
+  font-size: 9px;
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+.btn-run { right: 16px; bottom: 96px; background: rgba(255, 120, 60, 0.3); border-color: rgba(255, 120, 60, 0.75); }
+.btn-sw { left: 16px; bottom: -14px; }
 
 @media (max-width: 640px) {
   .teams { grid-template-columns: 1fr; }

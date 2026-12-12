@@ -420,7 +420,22 @@ window.addEventListener('keydown', e => {
   const tag = document.activeElement?.tagName;
   if (!match && e.code === 'Enter' && !$('#menu').hidden && !['BUTTON', 'SELECT', 'INPUT'].includes(tag)) startMatch();
 });
-canvas.addEventListener('pointerdown', () => { if (match?.state === 'end') toMenu(); });
+canvas.addEventListener('pointerdown', e => {
+  if (match?.state === 'end') return toMenu();
+  if (!match || paused) return;
+  // Marcador: abrir las estrategias y cambiar la tuya sin parar el partido.
+  const r = canvas.getBoundingClientRect();
+  const { change } = renderer.hudTap(e.clientX - r.left, e.clientY - r.top);
+  if (change) {
+    if (change.key === 'formation') change.team.setFormation(change.value);
+    else change.team[change.key] = change.value;
+    sfx.click?.();
+  }
+});
+canvas.addEventListener('pointermove', e => {
+  const r = canvas.getBoundingClientRect();
+  canvas.style.cursor = match && !paused && renderer.hudHover(e.clientX - r.left, e.clientY - r.top) ? 'pointer' : '';
+});
 
 // Botón Start del mando = pausa.
 let startWas = false;

@@ -3,6 +3,7 @@
 //  a  = golpeo raso / entrada (o acelerón si no hay nadie cerca)
 //  b  = golpeo alto / salto y cabezazo
 //  sw = cambiar de jugador
+//  run = correr (esprint) mientras se mantiene, si te mueves
 
 const keys = new Set();
 // Teclas pulsadas desde la última vez que el juego las miró. Así una pulsación muy rápida
@@ -168,7 +169,7 @@ function gamepad(index) {
 
 // ---------- Táctil ----------
 
-const touch = { x: 0, y: 0, a: false, b: false, active: false };
+const touch = { x: 0, y: 0, a: false, b: false, sw: false, run: false, active: false };
 
 export function setupTouch(root) {
   const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
@@ -178,6 +179,8 @@ export function setupTouch(root) {
   const knob = root.querySelector('.knob');
   const btnA = root.querySelector('.btn-a');
   const btnB = root.querySelector('.btn-b');
+  const btnRun = root.querySelector('.btn-run');
+  const btnSw = root.querySelector('.btn-sw');
   let stickId = null, cx = 0, cy = 0;
   const R = 50;
 
@@ -206,7 +209,7 @@ export function setupTouch(root) {
   stick.addEventListener('pointerup', end);
   stick.addEventListener('pointercancel', end);
 
-  for (const [el, k] of [[btnA, 'a'], [btnB, 'b']]) {
+  for (const [el, k] of [[btnA, 'a'], [btnB, 'b'], [btnRun, 'run'], [btnSw, 'sw']]) {
     el.addEventListener('pointerdown', e => { el.setPointerCapture(e.pointerId); touch[k] = true; el.classList.add('on'); });
     const up = () => { touch[k] = false; el.classList.remove('on'); };
     el.addEventListener('pointerup', up);
@@ -226,7 +229,7 @@ export function makeInput(sources) {
   });
   return {
     poll() {
-      const out = { x: 0, y: 0, a: false, b: false, sw: false };
+      const out = { x: 0, y: 0, a: false, b: false, sw: false, run: false };
       for (const f of fns) {
         const v = f();
         if (!v) continue;
@@ -235,6 +238,7 @@ export function makeInput(sources) {
         out.a = out.a || v.a;
         out.b = out.b || v.b;
         out.sw = out.sw || !!v.sw;
+        out.run = out.run || !!v.run;
       }
       return out;
     },

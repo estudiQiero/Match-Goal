@@ -198,6 +198,7 @@ export class Human {
 
   // Esprint: doble toque en la misma dirección (soltar y volver a pulsar enseguida). Dura mientras
   // mantengas esa dirección; se acaba al soltarla o al cambiar de dirección. Más rápido, pero cansa más.
+  // En el móvil también hay botón de correr: mientras lo mantienes y te mueves, esprintas.
   sprintInput(match, inp) {
     const t = match.time;
     const dir = Math.hypot(inp.x, inp.y) > 0.5 ? (Math.round(Math.atan2(inp.y, inp.x) / (Math.PI / 4)) + 8) % 8 : null;
@@ -212,7 +213,7 @@ export class Human {
       }
       this.lastDir = dir;
     }
-    if (this.player) this.player.sprinting = this.sprint;
+    if (this.player) this.player.sprinting = this.sprint || (!!inp.run && dir !== null);
   }
 
   // Botones de golpeo con el balón:

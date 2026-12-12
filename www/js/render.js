@@ -1,6 +1,7 @@
 import { PITCH, PLAYER, WALLS, FIELD, RESTART } from './config.js';
 import { WEAR_CELL, WEAR_PAD, WEAR_W, WEAR_H } from './match.js';
 import { drawPixelText, pixelTextWidth } from './pixelfont.js';
+import { FORMATIONS, MENTALITIES } from './tactics.js';
 import { playerSprite, kitFor, pickDir, hasAnim, frameCount, SPRITE_H, ANIM_FPS } from './sprites.js';
 
 // Tamaño del píxel del sprite en pantalla (px CSS por píxel del dibujo). ×2 = «pixel gordo».
@@ -171,7 +172,7 @@ export class Renderer {
     const maxY = this.camYToSee(W + BENCH_ZONE, this.h - 4);
     // Hacia arriba, igual: hasta que se vea la banda lejana y, detrás, la franja de la grada
     // (el público), justo por debajo del marcador.
-    const top = (this.hudBox?.bottom ?? 60) + 4;
+    const top = (this.hudBase ?? 30) + 4;   // solo el marcador cerrado: abrirlo no mueve la cámara
     const minY = Math.min(maxY, this.camYToSee(-STAND_ZONE, top));
     this.camY = Math.max(minY, Math.min(maxY, this.camY));
     this.setupCam();
@@ -914,41 +915,99 @@ export class Renderer {
 
   // ---------- Marcador ----------
 
-  // Marcador y tácticas con letras de píxeles gordos sobre paneles de esquinas recortadas.
+  // Marcador pequeño arriba a la derecha: color y 3 letras de cada equipo, resultado y minuto en amarillo.
+  // Al tocarlo se abren debajo las estrategias (formación y mentalidad); las de tu equipo se cambian
+  // con un desplegable sin parar el partido. Las zonas que se pueden tocar quedan en this.hudHits.
   hud(match, humans) {
     const c = this.ctx;
-    const pad = 7 * PIXEL;
+    const s = 2;                                                // tamaño de píxel de las letras
+    const Y = '#ffd23f';
+    const W = t => pixelTextWidth(t) * s;
+    const m = 7 * PIXEL, pad = 4 * s, gap = 3 * s, sw = 3 * s, rowH = 11 * s;
     const [h, a] = [match.home, match.away];
-    const big = 3;                                              // tamaño de píxel de las letras del marcador
-    const txt = `${h.name}  ${h.score} - ${a.score}  ${a.name}`;
-    const min = match.training ? 'ENTRENO' : `${match.minute}'`;
-    const tW = pixelTextWidth(txt) * big, mW = pixelTextWidth(min) * big;
-    const sw = 5 * PIXEL, gap = 6 * PIXEL;                      // muestras de color de cada equipo
-    const tw = snap(gap + sw + gap + tW + gap + sw + gap + mW + gap);
-    const th = 17 * PIXEL;
-    const x0 = snap(this.w / 2 - tw / 2), y0 = pad, mid = y0 + th / 2;
-    pixelPanel(c, x0, y0, tw, th, 'rgba(10,14,20,0.78)');
-    c.fillStyle = h.color.shirt; c.fillRect(x0 + gap, snap(mid - 4 * PIXEL), sw, 8 * PIXEL);
-    drawPixelText(c, txt, x0 + 2 * gap + sw + tW / 2, mid, big, '#fff', false);
-    const ax = x0 + 3 * gap + sw + tW;
-    c.fillStyle = a.color.shirt; c.fillRect(ax, snap(mid - 4 * PIXEL), sw, 8 * PIXEL);
-    drawPixelText(c, min, ax + sw + gap + mW / 2, mid, big, '#ffd23f', false);
+    const ab = t => t.name.slice(0, 3).toUpperCase();
+    const ui = this.board ??= { open: false, drop: null, t: 0 };
+    const now = performance.now();
+    if (ui.open && now - ui.t > BOARD_IDLE) { ui.open = false; ui.drop = null; }   // se cierra solo
+    const hits = this.hudHits = [];
+    const mine = new Set(humans.map(x => x.team));
 
-    const tac = `${h.formation} · ${h.tactic.label}     ${a.formation} · ${a.tactic.label}`;
-    const tw2 = snap(pixelTextWidth(tac) * PIXEL + 10 * PIXEL), th2 = 11 * PIXEL;
-    const y2 = y0 + th + 2 * PIXEL;
-    pixelPanel(c, snap(this.w / 2 - tw2 / 2), y2, tw2, th2, 'rgba(10,14,20,0.6)');
-    drawPixelText(c, tac, this.w / 2, y2 + th2 / 2, PIXEL, 'rgba(255,255,255,0.9)', false);
+    // Ancho: el mayor entre el marcador y el panel de estrategias (los dos iguales, alineados a la derecha).
+    const min = match.training ? 'ENTRENO' : `${match.minute}'`;
+    const parts = [[ab(h), '#fff'], [`${h.score}-${a.score}`, Y], [ab(a), '#fff']];
+    const boardW = sw + gap + W(parts[0][0]) + gap * 2 + W(parts[1][0]) + gap * 2 + W(parts[2][0]) + gap + sw + gap * 3 + W(min);
+    const fW = Math.max(...Object.keys(FORMATIONS).map(W)), mW = Math.max(...Object.values(MENTALITIES).map(v => W(v.label.toUpperCase())));
+    const arrow = 7 * s;
+    const tacW = sw + gap * 2 + fW + arrow + gap * 2 + mW + arrow;
+    const w = snap(Math.max(boardW, tacW) + pad * 2);
+    const x0 = snap(this.w - m - w), y0 = m;
+
+    // Marcador.
+    pixelPanel(c, x0, y0, w, rowH, 'rgba(10,14,20,0.8)');
+    const cy = y0 + rowH / 2;
+    let x = snap(x0 + (w - boardW) / 2);
+    c.fillStyle = h.color.shirt; c.fillRect(x, snap(cy - 3.5 * s), sw, 7 * s); x += sw + gap;
+    parts.forEach(([t, col], i) => { drawPixelText(c, t, x + W(t) / 2, cy, s, col, false); x += W(t) + (i < 2 ? gap * 2 : gap); });
+    c.fillStyle = a.color.shirt; c.fillRect(x, snap(cy - 3.5 * s), sw, 7 * s); x += sw + gap * 3;
+    drawPixelText(c, min, x + W(min) / 2, cy, s, Y, false);
+    hits.push({ x: x0, y: y0, w, h: rowH, act: 'board' });
+    this.hudBase = y0 + rowH;
+    let bottom = y0 + rowH;
+
+    if (ui.open) {
+      const py0 = bottom + 2 * PIXEL, ph = rowH * 2 + 2 * s;
+      pixelPanel(c, x0, py0, w, ph, 'rgba(10,14,20,0.8)');
+      hits.push({ x: x0, y: py0, w, h: ph, act: 'panel' });
+      let dropBox = null;
+      [h, a].forEach((t, i) => {
+        const edit = mine.has(t);
+        const ry = py0 + s + i * rowH, rcy = ry + rowH / 2, col = edit ? '#fff' : 'rgba(255,255,255,0.45)';
+        if (edit) { c.fillStyle = 'rgba(255,210,63,0.16)'; c.fillRect(x0 + PIXEL, ry, w - 2 * PIXEL, rowH); }
+        let x = x0 + pad;
+        c.fillStyle = t.color.shirt; c.fillRect(x, snap(rcy - 3.5 * s), sw, 7 * s); x += sw + gap * 2;
+        const fields = [
+          ['formation', t.formation, fW, Object.keys(FORMATIONS).map(k => [k, k])],
+          ['mentality', t.tactic.label.toUpperCase(), mW, Object.entries(MENTALITIES).map(([k, v]) => [k, v.label.toUpperCase()])],
+        ];
+        for (const [key, label, fw, opts] of fields) {
+          drawPixelText(c, label, x + W(label) / 2, rcy, s, col, false);
+          if (edit) {
+            triangleDown(c, x + W(label) + 2 * s, snap(rcy - 1.5 * s), s, Y);
+            hits.push({ x: x - gap, y: ry, w: fw + arrow + gap * 2, h: rowH, act: 'drop', team: t, key });
+            if (ui.drop && ui.drop.team === t && ui.drop.key === key) dropBox = { x, team: t, key, opts, fw, cur: key === 'formation' ? t.formation : t.mentality };
+          }
+          x += fw + arrow + gap * 2;
+        }
+      });
+      bottom = py0 + ph;
+      if (dropBox) {
+        // Desplegable abierto, bajo el panel, con la opción actual en amarillo.
+        const { opts, fw, team, key, cur } = dropBox;
+        const dw = snap(fw + pad * 2), dh = opts.length * rowH + 2 * s;
+        const dx = snap(Math.min(dropBox.x - pad, this.w - m - dw)), dy = snap(bottom + 2 * PIXEL);
+        pixelPanel(c, dx, dy, dw, dh, 'rgba(10,14,20,0.92)');
+        opts.forEach(([value, label], k) => {
+          const oy = dy + s + k * rowH, sel = value === cur;
+          if (sel) { c.fillStyle = Y; c.fillRect(dx + PIXEL, oy, dw - 2 * PIXEL, rowH); }
+          drawPixelText(c, label, dx + pad + W(label) / 2, oy + rowH / 2, s, sel ? '#10161e' : '#fff', false);
+          hits.push({ x: dx, y: oy, w: dw, h: rowH, act: 'pick', team, key, value });
+        });
+        bottom = dy + dh;
+      }
+    }
     // Zona que ocupa el marcador: los triángulos de arriba se ponen por debajo (ver edgeDots).
-    this.hudBox = { x0: Math.min(x0, this.w / 2 - tw2 / 2), x1: Math.max(x0 + tw, this.w / 2 + tw2 / 2), bottom: y2 + th2 };
+    this.hudBox = { x0, x1: this.w, bottom };
 
     // Te toca sacar: aviso fijo hasta que golpees (si no, parece que el juego se ha parado).
     const taker = humans.find(h => h.mustTakeRestart);
     if (taker && match.messageT <= 0 && match.state !== 'goal') {
       const lines = [match.restartName || 'Saque', 'pulsa raso o alto para sacar'];
       const px = Math.min(PIXEL * 2, Math.floor(this.w * 0.92 / pixelTextWidth(lines[1])));
-      drawPixelText(c, lines[0], this.w / 2, this.h * 0.3, Math.min(PIXEL * 3, Math.floor(this.w * 0.92 / pixelTextWidth(lines[0]))), '#f4f4ec');
-      drawPixelText(c, lines[1], this.w / 2, this.h * 0.3 + 12 * PIXEL, px, '#ffd23f');
+      const px0 = Math.min(PIXEL * 3, Math.floor(this.w * 0.92 / pixelTextWidth(lines[0])));
+      // Las letras miden 7 píxeles de alto: el subtítulo va bajo el título con un hueco de 4 píxeles suyos.
+      const y1 = this.h * 0.3 + 3.5 * px0 + 4 * px + 3.5 * px;
+      drawPixelText(c, lines[0], this.w / 2, this.h * 0.3, px0, '#f4f4ec');
+      drawPixelText(c, lines[1], this.w / 2, y1, px, '#ffd23f');
     }
 
     if (match.messageT > 0) {
@@ -963,6 +1022,38 @@ export class Renderer {
       }
     }
   }
+
+  // Toque o clic en (x, y) px CSS. Devuelve true si era del marcador (y entonces no hace nada más),
+  // y como mucho un cambio para el equipo: { team, key, value }.
+  hudTap(x, y) {
+    const ui = this.board ??= { open: false, drop: null, t: 0 };
+    const hit = [...(this.hudHits || [])].reverse().find(r => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+    ui.t = performance.now();
+    if (!hit) {
+      if (!ui.open) return { used: false };
+      ui.open = false; ui.drop = null;                 // tocar fuera lo cierra todo
+      return { used: true };
+    }
+    if (hit.act === 'board') { ui.open = !ui.open; ui.drop = null; }
+    else if (hit.act === 'drop') ui.drop = ui.drop && ui.drop.team === hit.team && ui.drop.key === hit.key ? null : { team: hit.team, key: hit.key };
+    else if (hit.act === 'pick') { ui.drop = null; return { used: true, change: { team: hit.team, key: hit.key, value: hit.value } }; }
+    else ui.drop = null;                               // en el panel, fuera de un desplegable
+    return { used: true };
+  }
+
+  // ¿Hay algo que tocar en (x, y)? (para poner el cursor de mano en el Mac)
+  hudHover(x, y) {
+    return (this.hudHits || []).some(r => r.act !== 'panel' && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+  }
+}
+
+// Segundos sin tocar el panel de estrategias antes de que se cierre solo (en ms).
+const BOARD_IDLE = 6000;
+
+// Flechita de desplegable (▼) de 5 píxeles de ancho, de tamaño s.
+function triangleDown(c, x, y, s, color) {
+  c.fillStyle = color;
+  for (let i = 0; i < 3; i++) c.fillRect(x + i * s, y + i * s, (5 - 2 * i) * s, s);
 }
 
 // Ajusta una coordenada de pantalla a la rejilla de píxeles gordos.
