@@ -55,6 +55,10 @@ export const KEEPER = {
   lying: [1.2, 0.5],        // ya en el suelo, al final de la estirada
   diveAir: 0.35,            // segundos de estirada en el aire (luego, tumbado)
   diveTime: 0.6,
+  smother: 8,               // uno contra uno en su área: probabilidad por segundo de quitarle el balón al rival
+  priority: 1.5,            // en su área, gana el balón suelto aunque un rival esté hasta esto más cerca (m)
+  slowShot: 11,             // un tiro más lento que esto (m/s) es «flojo»…
+  slowMiss: 0.25,           // …y se le escapa esta parte de las veces (para ~90 %)
 };
 
 // Alrededor del campo: vallas publicitarias y, detrás, la grada (para el balón fuera de juego).

@@ -12,6 +12,7 @@
 </head>
 <body>
   <canvas id="game"></canvas>
+  <div id="scanlines" aria-hidden="true"></div>
 
   <!-- Menú principal -->
   <div id="menu" class="overlay">
@@ -30,7 +31,7 @@
       <!-- Pantalla principal: cuatro botones con icono -->
       <section id="view-home" class="view">
         <div class="tiles four">
-          <button type="button" class="tile" data-view="mode"><canvas data-icon="ball"></canvas><span>Modo de juego</span><small id="mode-summary"></small></button>
+          <button type="button" class="tile" data-view="mode"><img src="img/balon.png?v=4" alt=""><span>Modo de juego</span><small id="mode-summary"></small></button>
           <button type="button" class="tile" data-view="controls"><canvas data-icon="pad"></canvas><span>Controles</span><small>Teclado y mando</small></button>
           <button type="button" class="tile" data-view="options"><canvas data-icon="shirt"></canvas><span>Opciones</span><small>Equipos y partido</small></button>
           <button type="button" class="tile" id="sound-tile"><canvas data-icon="sound-on"></canvas><span>Sonido</span><small id="sound-summary">Activado</small></button>
@@ -113,6 +114,12 @@
               <option value="dificil">Difícil</option>
             </select>
           </label>
+          <label>Pantalla
+            <select id="screen-fx">
+              <option value="off">Normal</option>
+              <option value="scanlines">Scanlines</option>
+            </select>
+          </label>
         </div>
         <div class="teams">
           <fieldset data-team="home">
@@ -137,7 +144,7 @@
       <!-- Navegación: Volver a la izquierda (solo dentro de una sección), Jugar a la derecha -->
       <nav class="menu-nav">
         <button type="button" id="back" aria-label="Volver" title="Volver" hidden><canvas data-icon="arrow-left"></canvas></button>
-        <button type="button" id="play" class="primary"><canvas data-icon="ball"></canvas><span>Jugar</span></button>
+        <button type="button" id="play" class="primary"><img src="img/balon.png?v=4" alt=""><span>Jugar</span></button>
       </nav>
     </div>
   </div>

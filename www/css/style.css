@@ -7,6 +7,16 @@
   font-display: swap;
   src: url(../fonts/PixelCode.woff2) format('woff2');
 }
+/* Bitcount Prop Single (Petr van Blokland, licencia SIL OFL, ver fonts/BitcountPropSingle-LICENSE.txt).
+   Grosor Light (300). Es la letra del marcador y de los textos del partido (se dibujan en el canvas,
+   ver pixelfont.js); los menús siguen con Pixel Code. */
+@font-face {
+  font-family: 'Bitcount Prop Single';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url(../fonts/BitcountPropSingle.woff2) format('woff2');
+}
 
 :root {
   --bg: #0f1720;
@@ -34,6 +44,11 @@ html, body {
 }
 
 canvas#game { display: block; position: fixed; inset: 0; }
+
+/* Scanlines: capa fina por encima de todo; no recibe toques */
+#scanlines { display: none; position: fixed; inset: 0; z-index: 1000; pointer-events: none;
+  background: repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0, rgba(0,0,0,0) 2px, rgba(0,0,0,0.22) 2px, rgba(0,0,0,0.22) 3px); }
+body.scanlines #scanlines { display: block; }
 
 .overlay {
   position: fixed;
@@ -239,6 +254,8 @@ body:not(.playing) #touch, body:not(.has-human) #touch { display: none; }
   line-height: 1.2;
 }
 .tile canvas { width: 64px; height: 64px; image-rendering: pixelated; }
+/* Pelota de 32×32: algo más pequeña que los iconos, en un hueco de 64 para no mover el texto. */
+.tile img { width: 48px; height: 48px; margin: 8px; image-rendering: pixelated; }
 .tile span { font-size: 15px; }
 .tile small { font-size: 12px; font-weight: 400; color: var(--muted); min-height: 1.2em; }
 .tile.selected small { color: var(--accent); }
@@ -250,6 +267,7 @@ body:not(.playing) #touch, body:not(.has-human) #touch { display: none; }
 @media (max-width: 640px) {
   .tiles.four { grid-template-columns: repeat(2, 1fr); }
   .tile canvas { width: 48px; height: 48px; }
+  .tile img { margin: 0; }
   .panel.pixel-frame { --px: 2px; padding: 14px; }
 }
 
@@ -260,6 +278,8 @@ body:not(.playing) #touch, body:not(.has-human) #touch { display: none; }
   display: inline-flex; align-items: center; justify-content: center; gap: 10px;
 }
 .menu-nav button canvas { width: 32px; height: 32px; image-rendering: pixelated; }
+/* Balón de «Jugar»: dibujo de 32×32 (Graficos/Balon.png) a su tamaño. */
+.menu-nav button img { width: 24px; height: 24px; image-rendering: pixelated; }
 .menu-nav #back[hidden] { display: inline-flex; visibility: hidden; }
 #menu .menu-nav #play { font-size: 18px; padding: 0 14px; }
 @media (max-width: 640px) { .menu-nav button { width: 120px; height: 50px; } }

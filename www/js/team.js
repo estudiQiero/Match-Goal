@@ -10,6 +10,16 @@ const MARK_ZONE = 14;     // un jugador marca a un rival que esté a menos de es
 const TIRED_PENALTY = 8;  // metros «de más» para ir a presionar que cuenta un jugador agotado
 const HUMAN_PRESS = 12;   // si tú estás a menos de esto del rival con balón, la IA te deja presionarle a ti
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
+// El portero en su área se impone a los jugadores de campo.
+export const KEEPER_BOX = {
+  looseSpeed: 9,      // un balón suelto en el área más lento que esto (m/s) es del portero…
+  looseRange: 16,     // …si está a menos de esto de él
+  fastRunner: 5.5,    // …salvo que un rival vaya a por él a más de esto (m/s) y llegue antes
+  oneOnOne: 12,       // rival solo con balón en el área a menos de esto de la portería: va a por el balón
+  approach: 12,       // rival solo a menos de esto fuera del área: le sale al paso…
+  gap: 4,             // …quedándose a esto de él (y siempre dentro del área)
+  cover: 5,           // un defensa a menos de esto del rival, y entre él y la portería, le encara
+};
 
 export class Team {
   constructor(cfg, dir) {
@@ -399,8 +409,30 @@ export class Team {
     return best;
   }
 
+  // ¿Llega el rival con balón sin ningún defensa cerca entre él y la portería?
+  strikerAlone(o) {
+    const po = this.progress(o.x);
+    return !this.players.some(q => !q.isGK && q.state === 'normal' &&
+      dist(q.x, q.y, o.x, o.y) < KEEPER_BOX.cover && this.progress(q.x) <= po + 1 / F.length);
+  }
+
+  // El punto más cercano dentro del área propia (el portero no sale de ella al encarar).
+  keepInBox(x, y) {
+    const d = clamp((x - this.ownGoalX) * this.dir, 0.5, F.boxDepth - 0.6);
+    return { x: this.ownGoalX + this.dir * d, y: clamp(y, CY - F.boxWidth / 2 + 0.6, CY + F.boxWidth / 2 - 0.6) };
+  }
+
+  // El portero corre a por el balón a toda velocidad.
+  keeperRush(k, x, y) {
+    const dx = x - k.x, dy = y - k.y, d = Math.hypot(dx, dy) || 1;
+    k.mx = dx / d; k.my = dy / d;
+    k.sprinting = true;
+    k.faceTo(x, y);
+  }
+
   keeperAI(match, k, dt) {
     const ball = match.ball;
+    k.sprinting = false;
     const gx = this.ownGoalX;
     const dir = this.dir;
 
@@ -443,14 +475,40 @@ export class Team {
       }
     }
 
-    // Balón suelto cerca: sale a por él.
+    // En su área manda el portero (ver KEEPER_BOX).
     const inBox = this.progress(ball.x) < F.boxDepth / F.length && Math.abs(ball.y - CY) < F.boxWidth / 2;
-    if (!ball.owner && inBox && ball.z < 2) {
+    // Balón suelto y flojo en el área: es suyo y sale a por él, salvo que un rival vaya ya lanzado
+    // a por el balón y llegue antes.
+    const bSpeed = Math.hypot(ball.vx, ball.vy);
+    if (!ball.owner && inBox && ball.z < 1.5 && bSpeed < KEEPER_BOX.looseSpeed) {
       const myD = dist(k.x, k.y, ball.x, ball.y);
-      const oppN = this.opponent.nearestTo(ball.x, ball.y);
-      const oppD = oppN ? dist(oppN.x, oppN.y, ball.x, ball.y) : 99;
-      // Solo sale si llega claramente antes que el rival.
-      if (myD < oppD - 1.5 && myD < 10) { tx = ball.x; ty = ball.y; }
+      const myT = myD / (PLAYER.speed * 1.1);
+      const beaten = this.opponent.players.some(o => {
+        if (o.state !== 'normal') return false;
+        const od = dist(o.x, o.y, ball.x, ball.y);
+        const ov = Math.hypot(o.vx, o.vy);
+        const toward = od > 0.01 ? ((ball.x - o.x) * o.vx + (ball.y - o.y) * o.vy) / (od * (ov || 1)) : 1;
+        const fast = ov > KEEPER_BOX.fastRunner && toward > 0.8;
+        return fast && od / ov < myT - 0.15;
+      });
+      if (!beaten && myD < KEEPER_BOX.looseRange) return this.keeperRush(k, ball.x, ball.y);
+    }
+    // Un rival se acerca solo con el balón (sin defensas que le encaren): el portero le sale al paso
+    // por la línea entre el balón y el centro de la portería, sin salir del área. Cuanto más se
+    // acerca, más portería tapa. Si ya está cerca dentro del área, va a por el balón (uno contra uno;
+    // en el área, si llega, se lo queda: ver match.js). Con defensas encarándole, se queda en su sitio.
+    const owner = ball.owner;
+    if (owner && owner.team === this.opponent && this.strikerAlone(owner)) {
+      const od = dist(ball.x, ball.y, gx, CY);
+      if (inBox && od < KEEPER_BOX.oneOnOne) {
+        const p = this.keepInBox(ball.x, ball.y);
+        return this.keeperRush(k, p.x, p.y);
+      }
+      if (od < F.boxDepth + KEEPER_BOX.approach) {
+        const out = Math.max(1, od - KEEPER_BOX.gap);
+        const p = this.keepInBox(gx + (ball.x - gx) / od * out, CY + (ball.y - CY) / od * out);
+        tx = p.x; ty = p.y;
+      }
     }
     k.moveTo(tx, ty, 1, 0.15);
     if (Math.hypot(k.mx, k.my) < 0.05) k.faceTo(ball.x, ball.y);

@@ -92,6 +92,19 @@ function paintNumber(d, f, n, rgb) {
   }
 }
 
+// Mancha del dorsal (caída): tumbado el número no cabe, se pinta solo una manchita del color del dorsal.
+function paintSpot(d, f, rgb) {
+  const [bx, by, bw, bh] = f.num;
+  const w = Math.min(3, bw), h = Math.min(3, bh);
+  const ox = Math.round(bx + (bw - w) / 2), oy = Math.round(by + (bh - h) / 2);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (w === 3 && h === 3 && (x === 0 || x === 2) && (y === 0 || y === 2)) continue;   // esquinas: más redonda
+    const px = ox + x, py = oy + y, j = py * f.w + px, p = ART.palette[f.idx[j]];
+    if (!p || p.zone !== 'shirt') continue;
+    d[j * 4] = rgb[0]; d[j * 4 + 1] = rgb[1]; d[j * 4 + 2] = rgb[2]; d[j * 4 + 3] = 255;
+  }
+}
+
 const cache = new Map();
 
 // Fotograma pintado con los colores del equipo y su dorsal: { canvas, ax, ay } con los pies en (ax, ay).
@@ -113,7 +126,10 @@ export function playerSprite(kit, anim, dir, frame, number) {
     if (!c) continue;
     d[j * 4] = c[0]; d[j * 4 + 1] = c[1]; d[j * 4 + 2] = c[2]; d[j * 4 + 3] = 255;
   }
-  if (f.num && number) paintNumber(d, f, number, hex2(kit.number || '#ffffff'));
+  if (f.num && number) {
+    if (anim === 'caida') paintSpot(d, f, hex2(kit.number || '#ffffff'));
+    else paintNumber(d, f, number, hex2(kit.number || '#ffffff'));
+  }
   g.putImageData(img, 0, 0);
   out = { canvas: cv, ax: ART.anchor[0] - f.x, ay: ART.anchor[1] - f.y };
   cache.set(key, out);
@@ -123,10 +139,13 @@ export function playerSprite(kit, anim, dir, frame, number) {
 // Dirección del dibujo (0 = S, hacia la cámara; 2 = E, derecha) según hacia dónde mira el jugador.
 // Si una animación no tiene alguna dirección, se usa la simétrica en espejo.
 const MIRROR = { O: 'E', SO: 'SE', NO: 'NE', E: 'O', SE: 'SO', NE: 'NO' };
-export function pickDir(anim, fx, fy) {
+export function dirFor(fx, fy) {
   const n = DIRS.length;
-  const i = ((Math.round(Math.atan2(fx, fy) / (Math.PI * 2 / n)) % n) + n) % n;
-  const dir = DIRS[i], frames = ART.anims[anim].frames;
+  return DIRS[((Math.round(Math.atan2(fx, fy) / (Math.PI * 2 / n)) % n) + n) % n];
+}
+export const hasDir = (anim, dir) => !!ART.anims[anim]?.frames[dir];
+export function pickDir(anim, fx, fy) {
+  const dir = dirFor(fx, fy), frames = ART.anims[anim].frames;
   if (frames[dir]) return { dir, mirror: false };
   if (frames[MIRROR[dir]]) return { dir: MIRROR[dir], mirror: true };
   return { dir: Object.keys(frames)[0], mirror: false };

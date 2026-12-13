@@ -1,4 +1,4 @@
-import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART } from './config.js';
+import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART, KEEPER } from './config.js';
 import { Ball } from './ball.js';
 import { Team } from './team.js';
 import { sfx } from './sound.js';
@@ -692,8 +692,10 @@ export class Match {
     if (owner && owner.stealCD <= 0 && !owner.mustPass && !(owner.isGK && !owner.mustPass)) {
       for (const o of owner.team.opponent.players) {
         if (o.state !== 'normal' || o.kickCD > 0) continue;
-        if (dist(o.x, o.y, ball.x, ball.y) < 0.8) {
-          const rate = (o.human ? 2.6 : 1.5) * o.skill;
+        // El portero en su área se tira a los pies y se lo queda casi seguro (uno contra uno).
+        const gkBox = o.isGK && this.inOwnBox(o);
+        if (dist(o.x, o.y, ball.x, ball.y) < (gkBox ? o.keeperReach.reach : 0.8)) {
+          const rate = gkBox ? KEEPER.smother * o.skill : (o.human ? 2.6 : 1.5) * o.skill;
           if (Math.random() < rate * dt) {
             owner.kickCD = 0.4;
             this.giveBall(o);
@@ -734,7 +736,7 @@ export class Match {
     this.aiJumps();
 
     // Balón suelto: control, despeje, rebote o parada.
-    let best = null, bestD = Infinity;
+    let best = null, bestD = Infinity, bestDist = 0;
     for (const p of players) {
       if (p.kickCD > 0) continue;
       const d = dist(p.x, p.y, ball.x, ball.y);
@@ -746,7 +748,9 @@ export class Match {
       const rel = ball.z - p.z;            // altura del balón respecto a los pies
       const airborne = p.state === 'jump';
       // En el aire, un jugador de campo no puede controlar un balón con el pie.
-      if (d < reach && ball.z < maxZ && d < bestD && (!airborne || gkHands)) { best = p; bestD = d; }
+      // En su área, el portero que llega al balón se impone al jugador de campo que también llega.
+      const dEff = gkHands ? d - KEEPER.priority : d;
+      if (d < reach && ball.z < maxZ && dEff < bestD && (!airborne || gkHands)) { best = p; bestD = dEff; bestDist = d; }
 
       // Cabezazos y voleas automáticos de la IA (también saltando).
       if (!p.human && !p.isGK && (p.state === 'normal' || airborne) &&
@@ -780,9 +784,15 @@ export class Match {
         return;
       }
       best.triedKick = ball.kickId;
+      // Balón flojo: casi siempre suyo, pero a veces se le escurre (una «cantada»).
+      if (Math.hypot(ball.vx, ball.vy) < KEEPER.slowShot && ball.lastTouch?.team !== best.team && Math.random() < KEEPER.slowMiss) {
+        best.kickCD = 1.4;           // se le ha ido y se cae: ya no llega a tiempo
+        if (best.state === 'normal') best.fall(0.8);
+        return;
+      }
       const reach = best.keeperReach.reach;
-      const stretch = bestD / reach;
-      const reachChance = 1 - Math.max(0, stretch - 0.55) * 1.2 * Math.min(1, rel / 22);
+      const stretch = bestDist / reach;
+      const reachChance = 1 - Math.max(0, stretch - 0.45) * 1.3 * Math.min(1, rel / 22);
       if (Math.random() > reachChance * best.skill) return;
       const lastOwn = ball.lastTouch && ball.lastTouch.team === best.team && ball.lastTouch !== best;
       const catchChance = rel < 14 ? 0.97 : rel < 22 ? 0.7 : 0.4;

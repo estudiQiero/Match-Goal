@@ -94,8 +94,12 @@ export class Player {
     } else if (this.state === 'slide' || this.state === 'dive') {
       const k = Math.exp(-3 * dt);
       this.vx *= k; this.vy *= k;
-    } else if (this.state === 'fallen' || this.state === 'getup') {
-      this.vx *= Math.exp(-8 * dt); this.vy *= Math.exp(-8 * dt);
+    } else if (this.state === 'fallen') {
+      // Cae y sigue arrastrándose por el césped con la inercia que llevaba hasta pararse del todo.
+      const v = Math.hypot(this.vx, this.vy), nv = Math.max(0, v - (this.fallDecel || 6) * dt);
+      if (v > 0) { this.vx *= nv / v; this.vy *= nv / v; }
+    } else if (this.state === 'getup') {
+      this.vx = 0; this.vy = 0;          // se levanta quieto, donde ha quedado
     } else {
       const lv = this.fatigueLevel;
       let max = this.maxSpeed * this.skill * FATIGUE.speed[lv];
@@ -232,6 +236,9 @@ export class Player {
   fall(t = PLAYER.fallTime) {
     this.state = 'fallen';
     this.stateT = t;
+    this.fallTime = t;                 // para la animación de caída
+    // Frenada en el suelo: lo justo para pararse un poco antes de que acabe la caída.
+    this.fallDecel = Math.max(5, Math.hypot(this.vx, this.vy) / (0.85 * t));
     this.hasBall = false;
   }
 

@@ -6,6 +6,7 @@ import { Renderer } from './render.js';
 import { makeInput, setupTouch, schemeLabel, KEY_ACTIONS, getKeys, setKeys, resetKeys, keyLabel, rememberLabel, getPadMap, setPadMap, resetPadMap, connectedPads, padPressed } from './input.js';
 import { sfx } from './sound.js';
 import { drawIcon, frameImage, pixelBox, pixelArrow } from './icons.js';
+import { setTextFont } from './pixelfont.js';
 
 const $ = s => document.querySelector(s);
 const canvas = $('#game');
@@ -23,6 +24,7 @@ const DEFAULTS = {
   halfMinutes: 3,
   difficulty: 'normal',
   sound: true,
+  screenFx: 'scanlines',
   home: { name: 'Rojos', color: 0, formation: '4-4-2', mentality: 'equilibrada', passing: 'mixto' },
   away: { name: 'Azules', color: 1, formation: '4-3-3', mentality: 'equilibrada', passing: 'mixto' },
 };
@@ -71,6 +73,17 @@ if (!$('#training').value) $('#training').value = '0-0';   // opción guardada q
 $('#training-field').value = prefs.trainingField === 'small' ? 'small' : 'big';
 $('#half').value = prefs.halfMinutes;
 $('#difficulty').value = prefs.difficulty;
+// Efecto de pantalla: líneas de barrido por encima de todo, sin tocar el dibujo del juego
+function applyScreenFx() { document.body.classList.toggle('scanlines', prefs.screenFx === 'scanlines'); }
+$('#screen-fx').value = prefs.screenFx;
+$('#screen-fx').addEventListener('change', () => {
+  prefs.screenFx = $('#screen-fx').value;
+  savePrefs(prefs);
+  applyScreenFx();
+});
+applyScreenFx();
+// Marcador y textos del partido con Bitcount Prop Single; los menús, con Pixel Code (en el CSS).
+setTextFont('bitcount');
 $('#sound').checked = prefs.sound;
 
 function updateHelp() {

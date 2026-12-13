@@ -2,7 +2,7 @@ import { PITCH, PLAYER, WALLS, FIELD, RESTART } from './config.js';
 import { WEAR_CELL, WEAR_PAD, WEAR_W, WEAR_H } from './match.js';
 import { drawPixelText, pixelTextWidth } from './pixelfont.js';
 import { FORMATIONS, MENTALITIES } from './tactics.js';
-import { playerSprite, kitFor, pickDir, hasAnim, frameCount, SPRITE_H, ANIM_FPS } from './sprites.js';
+import { playerSprite, kitFor, pickDir, hasDir, dirFor, hasAnim, frameCount, SPRITE_H, ANIM_FPS } from './sprites.js';
 
 // Tamaño del píxel del sprite en pantalla (px CSS por píxel del dibujo). ×2 = «pixel gordo».
 // Se recalcula en resize() según la pantalla (ver pixelSize): 2 en un Mac, menos en un móvil,
@@ -632,13 +632,30 @@ export class Renderer {
     if (moving && hasAnim('andar') && speed < WALK_MAX) anim = 'andar';
     else if (moving && hasAnim('correr')) anim = 'correr';
     else if (moving) bob = Math.floor(p.anim / 0.95) % 2;
-    // Entrada, caída y estirada: aún sin dibujo propio, se gira el de lado.
-    const tilted = p.state === 'slide' || p.state === 'fallen' || p.state === 'dive' || p.state === 'getup';
+    // Caída (y levantarse, que es la misma animación al revés).
+    const falling = hasAnim('caida') && (p.state === 'fallen' || (p.state === 'getup' && p.getUpFrom === 'fallen'));
+    // Entrada y estirada: aún sin dibujo propio, se gira el de lado.
+    const tilted = !falling && (p.state === 'slide' || p.state === 'fallen' || p.state === 'dive' || p.state === 'getup');
     const face = p.fx >= 0 ? 1 : -1;
-    const { dir, mirror } = tilted ? pickDir(anim, face, 0) : pickDir(anim, p.fx, p.fy);
-    const frame = anim === 'quieto'
-      ? Math.floor(performance.now() / 1000 * (ANIM_FPS.quieto || 2) + (p.index || 0) * 0.37)
-      : Math.floor(p.anim / 1.6 / STRIDE[anim] * frameCount(anim, dir));
+    let dir, mirror, frame;
+    if (falling) {
+      anim = 'caida';
+      // Si falta la dirección exacta se usa la del mismo lado (de momento solo hay NO y su espejo).
+      dir = dirFor(p.fx, p.fy); mirror = false;
+      if (!hasDir(anim, dir)) ({ dir, mirror } = pickDir(anim, face * 0.7, -0.7));
+      const n = frameCount(anim, dir);
+      if (p.state === 'fallen') frame = Math.min(n - 1, Math.floor(((p.fallTime || 1) - p.stateT) * (ANIM_FPS.caida || 14)));
+      else {
+        // Levantarse: sigue tumbado un momento y luego la caída al revés.
+        const t = 1 - Math.max(0, p.stateT) / (p.getUpTime || 1);
+        frame = t < 0.3 ? n - 1 : Math.max(0, n - 1 - Math.floor((t - 0.3) / 0.7 * n));
+      }
+    } else {
+      ({ dir, mirror } = tilted ? pickDir(anim, face, 0) : pickDir(anim, p.fx, p.fy));
+      frame = anim === 'quieto'
+        ? Math.floor(performance.now() / 1000 * (ANIM_FPS.quieto || 2) + (p.index || 0) * 0.37)
+        : Math.floor(p.anim / 1.6 / STRIDE[anim] * frameCount(anim, dir));
+    }
     const spr = playerSprite(p.kit || kitFor(p.team, p.isGK), anim, dir, frame, p.number);
 
     c.save();
@@ -646,7 +663,8 @@ export class Renderer {
     // Saltando, el dibujo sube (a la escala de los sprites) y la sombra se queda en el suelo.
     const lift = Math.round((p.z || 0) * this.s0 / PIXEL) * PIXEL;
     c.translate(Math.round(x), Math.round(y) - bob * PIXEL - lift);
-    if (p.state === 'slide') c.rotate(-face * 1.2);
+    if (falling) { /* dibujo propio */ }
+    else if (p.state === 'slide') c.rotate(-face * 1.2);
     else if (p.state === 'fallen') c.rotate(face * 1.45);
     else if (p.state === 'dive') { c.translate(0, -0.5 * u); c.rotate((p.vy > 0 ? 1 : -1) * face * 1.3); }
     else if (p.state === 'getup') {
@@ -1002,12 +1020,13 @@ export class Renderer {
     const taker = humans.find(h => h.mustTakeRestart);
     if (taker && match.messageT <= 0 && match.state !== 'goal') {
       const lines = [match.restartName || 'Saque', 'pulsa raso o alto para sacar'];
-      const px = Math.min(PIXEL * 2, Math.floor(this.w * 0.92 / pixelTextWidth(lines[1])));
+      // Título con la letra de puntos (Bitcount); la instrucción, con la letra pixel de 5×7.
+      const px = Math.min(PIXEL * 2, Math.floor(this.w * 0.92 / pixelTextWidth(lines[1], 'pixel')));
       const px0 = Math.min(PIXEL * 3, Math.floor(this.w * 0.92 / pixelTextWidth(lines[0])));
       // Las letras miden 7 píxeles de alto: el subtítulo va bajo el título con un hueco de 4 píxeles suyos.
       const y1 = this.h * 0.3 + 3.5 * px0 + 4 * px + 3.5 * px;
       drawPixelText(c, lines[0], this.w / 2, this.h * 0.3, px0, '#f4f4ec');
-      drawPixelText(c, lines[1], this.w / 2, y1, px, '#ffd23f');
+      drawPixelText(c, lines[1], this.w / 2, y1, px, '#ffd23f', true, 'pixel');
     }
 
     if (match.messageT > 0) {
@@ -1018,7 +1037,7 @@ export class Renderer {
       drawPixelText(c, match.message, this.w / 2, this.h * 0.3, px, goal ? '#ffd23f' : '#f4f4ec');
       if (match.state === 'end') {
         const t = 'Pulsa Esc o toca para volver al menú';
-        drawPixelText(c, t, this.w / 2, this.h * 0.3 + 9 * px, Math.min(PIXEL * 1.5, Math.floor(this.w * 0.92 / pixelTextWidth(t))), '#f4f4ec');
+        drawPixelText(c, t, this.w / 2, this.h * 0.3 + 9 * px, Math.min(PIXEL * 1.5, Math.floor(this.w * 0.92 / pixelTextWidth(t, 'pixel'))), '#f4f4ec', true, 'pixel');
       }
     }
   }
