@@ -159,10 +159,35 @@ export class Team {
     const opp = this.opponent;
     const offLine = this.offsideLine(ball);
 
-    // Apoyo al compañero que lleva el balón (uno solo, el más cercano que no esté ya en una tarea).
-    let support = null;
-    if (!restart && owner && owner.team === this && !owner.isGK) {
-      support = this.nearestTo(owner.x, owner.y, p => p !== owner && !p.isGK && !p.human && !chasers.has(p) && p.state === 'normal');
+    // Con el balón, los compañeros se desmarcan:
+    //  - Dos apoyos cortos, uno a cada lado del que lleva el balón, donde la línea de pase esté libre.
+    //  - Un desmarque al espacio (un delantero, o un extremo), a la altura del último defensa, cuando
+    //    el que lleva el balón tiene tiempo (nadie encima) y está de medio campo en adelante.
+    //  - El resto, si un rival le tapa la línea de pase, se mueve unos metros hasta tenerla libre.
+    const supports = new Map();      // jugador → lado (-1 / 1)
+    let runner = null;
+    const ownerFree = owner && owner.team === this && !owner.isGK && !restart;
+    if (ownerFree) {
+      const free = q => q !== owner && !q.isGK && !q.human && !chasers.has(q) && q.state === 'normal';
+      const byOwner = this.players.filter(free).sort((a, b) => dist(a.x, a.y, owner.x, owner.y) - dist(b.x, b.y, owner.x, owner.y));
+      for (const side of [-1, 1]) {
+        // Para cada lado, el más cercano que esté (o pueda estar) por ese lado.
+        const c = byOwner.find(q => !supports.has(q) && (q.y - owner.y) * side > -3) || byOwner.find(q => !supports.has(q));
+        if (c) supports.set(c, side);
+      }
+      const near = opp.nearestTo(owner.x, owner.y);
+      const time = !near || dist(near.x, near.y, owner.x, owner.y) > 4;
+      if (time && this.progress(owner.x) > 0.35) {
+        const cands = this.players.filter(q => free(q) && !supports.has(q) &&
+          (q.role === 'FW' || (q.role === 'MF' && Math.abs(q.slot.w - 0.5) > 0.3)));
+        let best = -Infinity;
+        for (const q of cands) {
+          let room = 99;
+          for (const o of opp.players) if (!o.isGK) room = Math.min(room, dist(o.x, o.y, q.x, q.y));
+          const sc = room - Math.abs(this.progress(q.x) - offLine) * F.length * 0.2;
+          if (sc > best) { best = sc; runner = q; }
+        }
+      }
     }
     // Marcajes: sin el balón, se cubre a los rivales libres. Primero los más peligrosos (cerca de
     // nuestra portería y del balón, que son las opciones de pase del que lo lleva); a cada uno va el
@@ -234,10 +259,23 @@ export class Team {
       if (inPossession && p.role === 'FW' && owner) {
         home.x += this.dir * 4 * Math.sin(match.time * 0.7 + p.index);
       }
-      // Apoyo: el compañero más cercano al que lleva el balón se le ofrece para un pase corto.
-      if (p === support) {
-        const sp = this.supportSpot(owner, opp);
+      // Apoyos cortos, a cada lado del que lleva el balón.
+      if (supports.has(p)) {
+        const sp = this.supportSpot(owner, opp, supports.get(p));
         home.x = sp.x; home.y = sp.y;
+      } else if (p === runner) {
+        // Desmarque al espacio: a la altura del último defensa (sin pasarse: fuera de juego), por su carril.
+        home.x = this.xFromProgress(clamp(offLine - 0.6 / F.length, 0.5, 0.92));
+        home.y = clamp(p.y + (home.y - p.y) * 0.3, F.y0 + 4, F.y1 - 4);
+      } else if (ownerFree && dist(p.x, p.y, owner.x, owner.y) < 32) {
+        // Línea de pase tapada: se mueve a un lado hasta tenerla libre.
+        const blocked = o => segDist(o.x, o.y, owner.x, owner.y, home.x, home.y) < 1.6;
+        if (opp.players.some(blocked)) {
+          for (const dy of [3.5, -3.5, 6, -6]) {
+            const y = clamp(home.y + dy, F.y0 + 2, F.y1 - 2);
+            if (!opp.players.some(o => segDist(o.x, o.y, owner.x, owner.y, home.x, y) < 1.6)) { home.y = y; break; }
+          }
+        }
       }
       // Marcaje por zonas: sin el balón, cada uno vigila al rival que entra en su zona,
       // colocándose entre él y la portería, sin abandonar del todo su sitio en el esquema.
@@ -261,8 +299,11 @@ export class Team {
       // ya en su campo, anda o trota según dónde esté la jugada.
       const prog = this.progress(p.x);
       if (!inPossession && prog > 0.5 && prog > this.progress(ball.x)) { urgency = 0.95; p.resting = false; }
+      // Muy cansado (naranja-rojo), para colocarse va andando, salvo ese repliegue: así no se agota.
+      else if (p.fatigueLevel >= 3) urgency = Math.min(urgency, 0.3);
       // Lejos de la jugada se conforma con estar cerca de su sitio: si se ha parado,
       // no vuelve a moverse hasta que su sitio se le aleja bastante.
+      if (p === runner || supports.has(p)) { urgency = Math.max(urgency, p === runner ? 0.95 : 0.7); p.resting = false; }
       if (p.resting && dBall > 18 && dHome < 5) { p.mx = p.my = 0; p.faceTo(ball.x, ball.y); continue; }
       p.resting = p.moveTo(home.x, home.y, urgency, dBall > 20 ? 3 : 1.5) < (dBall > 20 ? 3 : 1.5);
       if (Math.hypot(p.mx, p.my) < 0.05) p.faceTo(ball.x, ball.y);
@@ -271,14 +312,17 @@ export class Team {
 
   // Dónde ofrecerse para un pase corto al que lleva el balón: en diagonal hacia delante, a unos
   // 9 m, por el lado con menos rivales.
-  supportSpot(owner, opp) {
+  supportSpot(owner, opp, side) {
+    // Busca, por su lado, un sitio a 7–11 m del que lleva el balón (en diagonal hacia delante, a su
+    // altura o algo por detrás) con la línea de pase libre y lejos de los rivales.
     const fwd = this.dir;
     let best = null, bestScore = -Infinity;
-    for (const side of [-1, 1]) {
-      const x = clamp(owner.x + fwd * 6, F.x0 + 3, F.x1 - 3), y = clamp(owner.y + side * 7, F.y0 + 3, F.y1 - 3);
+    for (const ax of [6, 2, -3]) for (const ay of [7, 10]) {
+      const x = clamp(owner.x + fwd * ax, F.x0 + 3, F.x1 - 3), y = clamp(owner.y + side * ay, F.y0 + 3, F.y1 - 3);
       let free = 99;
       for (const o of opp.players) free = Math.min(free, dist(o.x, o.y, x, y));
-      const score = free - Math.abs(y - CY) * 0.05;
+      const clear = !opp.players.some(o => segDist(o.x, o.y, owner.x, owner.y, x, y) < 1.6);
+      const score = Math.min(free, 8) + (clear ? 4 : 0) + ax * 0.25 - Math.abs(y - CY) * 0.03;
       if (score > bestScore) { bestScore = score; best = { x, y }; }
     }
     return best;
@@ -306,21 +350,34 @@ export class Team {
 
       if (p.mustPass && match.restartWait > 0) return;
 
-      // Chut.
-      const angleOk = Math.abs(p.y - CY) < dGoal * 0.9;
+      // Decide con criterio, por este orden:
+      //  1. Tiro: a distancia, con ángulo y sin un rival tapando la línea.
+      //  2. Espacio por delante: sale conduciendo (salvo un pase claramente mejor, al espacio).
+      //  3. Pase a un compañero desmarcado (libre y con la línea limpia), mejor si hace avanzar.
+      //  4. Presionado y sin nada hacia delante: pase corto o atrás, al compañero más seguro.
+      //  5. Si no: protege el balón y conduce (más abajo).
       const ss = shotScale();                       // en el campo pequeño, distancias de tiro más cortas
+      const angleOk = Math.abs(p.y - CY) < dGoal * 0.9;
+      const shotLineClear = !opp.players.some(o => !o.isGK && segDist(o.x, o.y, p.x, p.y, gx, CY) < 1.0 &&
+        dist(o.x, o.y, p.x, p.y) < dGoal);
       if (dGoal < 26 * ss && angleOk && !p.mustPass) {
-        const chance = dGoal < 14 * ss ? 0.85 : dGoal < 20 * ss ? 0.45 : 0.18;
+        // Con un rival en la línea de tiro, chuta mucho menos (salvo muy cerca: ahí se intenta igual).
+        const chance = (dGoal < 14 * ss ? 0.85 : dGoal < 20 * ss ? 0.45 : 0.15) * (shotLineClear || dGoal < 11 * ss ? 1 : 0.35);
         if (Math.random() < chance + (pressure < 2 ? 0.2 : 0)) return this.shoot(match, p);
       }
 
-      // Pase.
-      const pass = this.bestPass(match, p, pressure);
-      if (pass && (p.mustPass || pressure < 3.5 || pass.score > 1.3 || Math.random() < 0.1)) {
+      const pressed = pressure < 2;
+      const space = !pressed && this.spaceAhead(p) && dGoal > 18 * ss;
+      const pass = this.bestPass(match, p, pressure, pressed ? 'safe' : 'normal');
+      const go = pass && (p.mustPass ||
+        (space ? pass.score > 1.5 : pressed || pass.score > 0.9));
+      if (go) {
         p.passTo(ball, pass.x, pass.y, pass.lofted);
         match.onKick(p, pass.lofted ? 'loft' : 'ground');
         return;
       }
+      // Con espacio, conduce y vuelve a mirar enseguida (por si se le acerca alguien).
+      if (space) p.thinkT = Math.min(p.thinkT, 0.4);
       if (p.mustPass) {
         // Sin opciones claras: balón largo hacia delante.
         const tx = p.x + this.dir * Math.min(30, F.length * 0.4), ty = CY + (Math.random() - 0.5) * Math.min(30, F.width * 0.8);
@@ -373,7 +430,20 @@ export class Team {
     return Math.max(this.progress(ball.x), deep[1] ?? 1);
   }
 
-  bestPass(match, p, pressure) {
+  // ¿Tiene espacio por delante? Ningún rival en unos 9 m en la dirección de la portería rival.
+  spaceAhead(p) {
+    const gx = this.oppGoalX;
+    let dx = gx - p.x, dy = CY - p.y;
+    const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+    return !this.opponent.players.some(o => {
+      const ox = o.x - p.x, oy = o.y - p.y, od = Math.hypot(ox, oy);
+      return od < 9 && (ox * dx + oy * dy) / (od || 1) > 0.45;
+    });
+  }
+
+  // mode 'normal': busca al desmarcado que más haga avanzar. 'safe' (presionado): el pase más
+  // seguro, corto y a quien esté más libre, aunque sea hacia atrás.
+  bestPass(match, p, pressure, mode = 'normal') {
     const opp = this.opponent;
     const style = this.passStyle;
     const myProg = this.progress(p.x);
@@ -384,7 +454,8 @@ export class Team {
       // No se la pasa a un compañero en fuera de juego (salvo en un saque de banda, córner o puerta).
       if (!p.restartKick && this.progress(t.x) > 0.5 && this.progress(t.x) > offLine + 0.3 / F.length) continue;
       if (t.isGK && pressure > 2 && myProg > 0.2) continue;
-      const lead = 0.6;
+      // Al que corre (un desmarque), el pase se le da por delante, al espacio.
+      const lead = Math.hypot(t.vx, t.vy) > 4 ? 1.1 : 0.6;
       const tx = clamp(t.x + t.vx * lead, F.x0 + 1, F.x1 - 1);
       const ty = clamp(t.y + t.vy * lead, F.y0 + 1, F.y1 - 1);
       const d = dist(p.x, p.y, tx, ty);
@@ -400,13 +471,61 @@ export class Team {
       if (lofted && d < 14) continue;
 
       const gain = (this.progress(tx) - myProg) * F.length;
-      let score = gain / 20 * (0.6 + this.tactic.risk) + Math.min(free, 8) / 8 - d / 60;
-      score += style.longBias * d / 30;
-      if (lofted) score -= 0.35;
-      if (gain < -10) score -= 0.5;
+      let score;
+      if (mode === 'safe') {
+        // Seguro: lo que cuenta es lo libre que está y que sea corto; avanzar, un poco.
+        if (free < 3 || lofted) continue;
+        score = Math.min(free, 10) / 10 * 1.5 - d / 40 + gain / 60;
+      } else {
+        // Desmarcado: con un rival a menos de 3 m no se considera libre.
+        if (free < 3) continue;
+        score = gain / 20 * (0.6 + this.tactic.risk) + Math.min(free, 8) / 8 - d / 60;
+        score += style.longBias * d / 30;
+        if (lofted) score -= 0.35;
+        if (gain < -10) score -= 0.5;
+      }
       if (!best || score > best.score) best = { x: tx, y: ty, lofted, score, target: t };
     }
     return best;
+  }
+
+  // Cabezazo o volea sin controlar (balón por el aire): ¿a dónde? Con criterio, no a cualquier sitio.
+  //  1. Cerca de la portería rival y con ángulo: remate a puerta.
+  //  2. Si hay un compañero libre a su alcance (y la línea limpia): se la deja a él, mejor si avanza.
+  //  3. Si no: despeje con sentido, hacia la banda de su lado y lejos de su portería.
+  // Devuelve { dx, dy, power, shot }.
+  aerialPlay(match, p, type) {
+    const opp = this.opponent;
+    const gx = this.oppGoalX;
+    const dGoal = dist(p.x, p.y, gx, CY);
+    if (dGoal < 16 * shotScale() && Math.abs(p.y - CY) < dGoal * 0.8) {
+      return { dx: gx - p.x, dy: CY + (Math.random() - 0.5) * F.goalWidth * 0.7 - p.y, power: 0.85, shot: true };
+    }
+    const [dMin, dMax] = type === 'header' ? [4, 16] : [6, 26];
+    const myProg = this.progress(p.x);
+    let best = null;
+    for (const t of this.players) {
+      if (t === p || t.isGK || t.state !== 'normal') continue;
+      const tx = t.x + t.vx * 0.5, ty = t.y + t.vy * 0.5;
+      const d = dist(p.x, p.y, tx, ty);
+      if (d < dMin || d > dMax) continue;
+      let free = 99;
+      for (const o of opp.players) free = Math.min(free, dist(o.x, o.y, tx, ty));
+      if (free < 3) continue;
+      if (opp.players.some(o => segDist(o.x, o.y, p.x, p.y, tx, ty) < 1.4 && dist(o.x, o.y, p.x, p.y) > 1)) continue;
+      // Cerca de su portería, nunca hacia atrás de cabeza (es regalar un gol).
+      const gain = (this.progress(tx) - myProg) * F.length;
+      if (myProg < 0.3 && gain < 2) continue;
+      const score = Math.min(free, 8) / 8 + gain / 20 - d / 40;
+      if (!best || score > best.score) best = { tx, ty, d, score };
+    }
+    if (best) {
+      const power = type === 'header' ? clamp((best.d - 4) / 13, 0, 1) : clamp((best.d - 6) / 22, 0, 1);
+      return { dx: best.tx - p.x, dy: best.ty - p.y, power, shot: false };
+    }
+    // Despeje: hacia delante y a la banda de su lado (nunca cruzado delante de su portería).
+    const side = p.y < CY ? -1 : 1;
+    return { dx: this.dir * 12, dy: side * (6 + Math.random() * 4), power: myProg < 0.4 ? 1 : 0.75, shot: false };
   }
 
   // ¿Llega el rival con balón sin ningún defensa cerca entre él y la portería?

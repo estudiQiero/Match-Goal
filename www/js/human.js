@@ -230,7 +230,11 @@ export class Human {
       // shot: ¿estabas en posición de chut al pulsar? Es lo que decide si será chut a puerta.
       // (Un saque de banda nunca es un chut a puerta.)
       const shot = !this.player.throwIn && (this.canShoot || (loose && this.inShotAngle()));
-      if (type && (!loose || shot)) this.press = { type, phase: 'press', t: 0, u: 0, auto: this.autoMeter, shot };
+      // La fuerza se decide al pulsar: la que marca el medidor automático en ese momento. Si mantienes
+      // el botón, el medidor se para ahí y desde ese valor lo regulas tú (no vuelve a empezar de cero:
+      // una pulsación algo larga no se queda en un toque flojo).
+      const auto = this.autoMeter;
+      if (type && (!loose || shot)) this.press = { type, phase: 'press', t: 0, u: auto, auto, shot };
     } else if (k.phase === 'press') {
       k.t += dt; k.u += dt / this.fillTime();
       if (up[k.type]) { this.queue(k.type, k.auto, k.shot); this.press = null; }   // pulsación seca
@@ -351,7 +355,9 @@ export class Human {
     const ball = match.ball, p = this.player, team = this.team;
     const R = random ? Math.random : () => 0.5;
     const gx = team.oppGoalX, half = FIELD.goalWidth / 2;
-    const bx = p.fx, by = p.fy;
+    // Apunta adonde pulsas al soltar (si no pulsas nada, adonde mira el cuerpo).
+    const il0 = Math.hypot(inp.x, inp.y);
+    const bx = il0 > 0.3 ? inp.x / il0 : p.fx, by = il0 > 0.3 ? inp.y / il0 : p.fy;
     // Punto de la línea de gol al que apunta el cuerpo.
     let ty = null;
     if ((gx - p.x) * bx > 0.05) ty = p.y + by * (gx - p.x) / bx;
@@ -369,13 +375,14 @@ export class Human {
     const il = Math.hypot(inp.x, inp.y);
     let late = 0, lateSign = 0;
     if (il > 0.3) {
-      const cross = bx * inp.y / il - by * inp.x / il, dot = bx * inp.x / il + by * inp.y / il;
+      // Error por chutar girado: lo que la dirección pulsada se aparta de donde mira el cuerpo.
+      const cross = p.fx * inp.y / il - p.fy * inp.x / il, dot = p.fx * inp.x / il + p.fy * inp.y / il;
       late = Math.atan2(Math.abs(cross), dot); lateSign = Math.sign(cross);
     }
     const over = Math.max(0, power - SHOT.overPower);
     const sigma = (SHOT.base + SHOT.offAngle * off + SHOT.speed * sp + SHOT.late * late + SHOT.overError * over +
       SHOT.distance * Math.max(0, dGoal - 12)) / p.skill;
-    if (random) ang += (R() + R() - 1) * sigma * 1.6 + lateSign * late * 0.15;
+    if (random) ang += (R() + R() - 1) * sigma + lateSign * late * 0.05;
     const dx = Math.cos(ang), dy = Math.sin(ang);
 
     // Velocidad y altura.

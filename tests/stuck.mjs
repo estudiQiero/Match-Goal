@@ -7,6 +7,7 @@ for (let g = 0; g < 6; g++) {
     away: { name: 'B', color: COLORS[1], cpu: true, skill: 1 } });
   let same = 0, last = null, reported = false;
   while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
     m.update(1 / 120);
     const o = m.ball.owner;
     if (o && o === last) same++; else same = 0;

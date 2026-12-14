@@ -118,11 +118,12 @@ export const BALL = {
 export const PLAYER = {
   radius: 0.4,
   height: 1.8,
-  speed: 6.8,
-  sprint: 8.2,           // esprint (doble toque en la misma dirección)
+  speed: 6.2,
+  sprint: 7.6,           // esprint (doble toque en la misma dirección)
   sprintDoubleTap: 0.3,  // tiempo máximo entre soltar y volver a pulsar para esprintar
   dribbleSpeed: 0.83,    // con el balón se corre algo más despacio (83 %): obliga a ir a toques
   accel: 22,
+  brake: 2,              // al soltar la dirección frena esto más fuerte que acelera (no patina)
   turnRate: 12,          // velocidad de giro (rad/s): media vuelta en ~0,26 s
   controlDist: 0.8,      // radio de control: dentro de él, el jugador se hace con el balón y lo atrae al pie
   controlMaxSpeed: 15,   // por encima de esto el balón rebota en vez de controlarse
@@ -145,6 +146,8 @@ export const PLAYER = {
   touchSide: 0.55,       // cuánto puede estar el balón a un lado y aún tocarlo
   touchCooldown: 0.35,   // tiempo mínimo entre toques
   touchPush: 1.30,       // el balón sale a esta proporción de su velocidad (un 30 % más rápido que él)
+  humanTouchPush: 1.15,  // el tuyo lo lleva más cerca: el balón sale solo un 15 % más rápido que él
+  stopBall: 10,          // al soltar la dirección con el balón, lo pisa: lo frena así de rápido (más = antes)
   loseDist: 2.2,         // si el balón se aleja más que esto, deja de tenerlo
   kickReach: 1.0,        // distancia a la que puede golpear el balón
   headReach: 0.9,        // distancia horizontal a la que llega de cabeza
@@ -157,7 +160,7 @@ export const FATIGUE = {
   levels: [0.8, 0.6, 0.4, 0.2],       // energía mínima de los niveles 0..3 (por debajo de 0.2, nivel 4)
   speed: [1, 0.97, 0.93, 0.85, 0.55], // velocidad máxima en cada nivel (en rojo, apenas corre)
   accel: [1, 0.97, 0.92, 0.82, 0.6],  // y aceleración
-  drain: 0.030,                       // gasto por minuto de partido corriendo a tope
+  drain: 0.033,                       // gasto por minuto de partido corriendo a tope
   ballDrain: 1.3,                     // conducir el balón cansa algo más
   burstDrain: 3,                      // y el acelerón, mucho más
   sprintDrain: 2,                     // esprintar cansa el doble
@@ -185,10 +188,10 @@ export const SHOT = {
   inside: 0.5,          // la ayuda apunta a esta distancia por dentro de cada palo (m)
   base: 0.03,           // error de dirección siempre presente (rad)
   offAngle: 0.35,       // error extra por cada radián que el cuerpo no mira a portería
-  speed: 0.17,          // error extra corriendo a tope
+  speed: 0.06,          // error extra corriendo a tope
   distance: 0.004,      // error extra por cada metro de distancia a partir de 12 m
-  late: 0.45,           // error extra por radián entre la dirección pulsada al soltar y el cuerpo
-  lateLift: 6,          // y lo que eso levanta el balón (m/s hacia arriba por radián, al azar)
+  late: 0.12,           // error extra por radián entre la dirección pulsada al soltar y el cuerpo
+  lateLift: 2,          // y lo que eso levanta el balón (m/s hacia arriba por radián, al azar)
   overPower: 0.85,      // por encima de esta fuerza el chut se descontrola…
   overError: 0.25,      // …en dirección…
   overLift: 42,         // …y en altura (m/s hacia arriba por cada unidad de fuerza de más, al azar)
@@ -206,7 +209,7 @@ export const KICK = {
   autoUp: 1.0,           // automático: de flojo a fuerte
   autoDown: 0.5,         // automático: de vuelta a flojo
   manualUp: 2.0,         // manteniendo el botón: de flojo a fuerte (y lo mismo de vuelta)
-  holdTime: 0.2,         // a partir de aquí la pulsación cuenta como «mantener»
+  holdTime: 0.15,        // a partir de aquí la pulsación cuenta como «mantener»
   assistMin: 0.13,       // por debajo de esta fuerza no hay ayuda al pase (es un toque)
   touchPower: 0.02,      // toque cortito si te pasas de fuerza y el medidor vuelve a cero
   queueTime: 0.4,        // si el balón no está al alcance, el golpeo espera hasta esto
@@ -226,3 +229,13 @@ export const COLORS = [
   { name: 'Naranja', shirt: '#f07b22', shorts: '#1b1b1b' },
   { name: 'Morado', shirt: '#7b4bd1', shorts: '#ffffff' },
 ];
+
+// Ritmo del juego (opción del menú). Solo cambia cómo piensa la IA, no la velocidad de carrera.
+//  control: segundos que tarda un jugador de la CPU, tras recibir, en mirar, controlar y jugar
+//           (al azar entre los dos valores); con un rival encima (a menos de pressDist m), pressured.
+//  cushion: un balón a media altura (por debajo de la cabeza) sin rivales cerca se controla
+//           (pecho, muslo) en vez de rematarlo de volea a la primera.
+export const PACE = {
+  pausado: { control: [0.8, 1.2], pressured: 0.6, pressDist: 1.5, cushion: true },
+  rapido: { control: [0.35, 0.8], pressured: 0.35, pressDist: 2.5, cushion: false },
+};

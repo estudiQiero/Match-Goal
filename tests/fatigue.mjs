@@ -16,6 +16,10 @@ const m = new Match({ halfMinutes: 3,
 const hard = m.home.players[6];
 hard.human = { id: 1 };   // que la IA no lo mueva: lo movemos nosotros, como haría una persona
 while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
+  // Los saques (banda, córner, de puerta) los hace la IA: este «humano» no tiene mando con el que
+  // sacar, y si no, se quedaría con el balón en la mano y el partido parado hasta el final.
+  hard.human = m.ball.owner === hard && hard.mustPass ? null : { id: 1 };
   if (hard.state === 'normal' && m.state === 'play') {
     const t = m.ball.owner === hard ? { x: hard.team.oppGoalX, y: 34 } : m.ball;
     const dx = t.x - hard.x, dy = t.y - hard.y, l = Math.hypot(dx, dy) || 1;

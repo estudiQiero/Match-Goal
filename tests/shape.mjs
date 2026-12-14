@@ -11,6 +11,7 @@ for (let g = 0; g < 3; g++) {
     away: { name: 'B', color: COLORS[1], cpu: true, skill: 1, formation: '4-3-3' } });
   let i = 0;
   while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
     m.update(1 / 60);
     if (m.state !== 'play' || ++i % 30) continue;
     samples++;

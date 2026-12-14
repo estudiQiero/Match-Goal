@@ -114,10 +114,29 @@
               <option value="dificil">Difícil</option>
             </select>
           </label>
+          <label>Ritmo
+            <select id="pace">
+              <option value="pausado">Pausado</option>
+              <option value="rapido">Rápido</option>
+            </select>
+          </label>
+          <label>Vista
+            <select id="view">
+              <option value="lejana">Lejana</option>
+              <option value="media">Media</option>
+              <option value="cercana">Cercana</option>
+            </select>
+          </label>
           <label>Pantalla
             <select id="screen-fx">
               <option value="off">Normal</option>
               <option value="scanlines">Scanlines</option>
+            </select>
+          </label>
+          <label>Desarrollo
+            <select id="dev-mode">
+              <option value="off">No</option>
+              <option value="on">Sí</option>
             </select>
           </label>
         </div>
@@ -157,11 +176,17 @@
       <div id="pause-teams" class="teams"></div>
       <div class="buttons">
         <button id="resume" class="primary">Continuar</button>
+        <button id="view-btn" title="Cambiar la vista (tecla V)">Vista: lejana</button>
         <button id="quit">Salir al menú</button>
+      </div>
+      <div class="buttons dev-only">
+        <button id="goallog-dl">Descargar goles (0)</button>
+        <button id="goallog-clear">Borrar registro</button>
       </div>
     </div>
   </div>
 
+  <button id="dev-btn" title="Ayudas de desarrollo">DEV</button>
   <button id="pause-btn" aria-label="Pausa" title="Pausa"><canvas data-icon="pause"></canvas></button>
 
   <!-- Controles táctiles -->

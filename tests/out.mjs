@@ -109,6 +109,7 @@ function cycle(m, x, y, vx, vy, vz) {
       away: { name: 'B', color: COLORS[1], cpu: true, skill: 1 } });
     let outT = 0;
     while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
       m.update(1 / 60);
       if (m.state === 'out') { if (outT === 0) outs++; outT += 1 / 60; if (outT > 25) { stuck++; break; } } else outT = 0;
     }

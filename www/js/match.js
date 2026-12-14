@@ -1,13 +1,17 @@
-import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART, KEEPER } from './config.js';
+import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART, KEEPER, PACE, shotScale } from './config.js';
 import { Ball } from './ball.js';
 import { Team } from './team.js';
 import { sfx } from './sound.js';
 import { Referee, Linesman } from './referee.js';
+import { TunnelShow } from './tunnel.js';
+import { recordFrame, noteKick, onGoal } from './goallog.js';
 
 const L = PITCH.length, W = PITCH.width, CY = W / 2;
 // Líneas, porterías y áreas del campo en juego (el grande o el de entrenamiento); L, W y CY son las
 // del estadio. El centro (L / 2, CY) es el mismo en los dos campos.
 const F = FIELD;
+// Tiempo cumplido: segundos (reales) que, como mucho, el árbitro espera a que acabe una ocasión.
+const EXTRA_MAX = 12;
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const OFFSIDE_TOL = 0.3;   // margen (m): «en línea» no es fuera de juego
 const OFFSIDE_FLAG = 3;    // segundos con el banderín en alto
@@ -22,6 +26,7 @@ const WEAR_RATE = 0.15;
 export class Match {
   constructor(opts) {
     this.opts = opts;
+    this.pace = PACE[opts.pace] || PACE.pausado;
     this.ball = new Ball();
     this.home = new Team(opts.home, 1);
     this.away = new Team(opts.away, -1);
@@ -64,6 +69,8 @@ export class Match {
     this.stats = { shots: [0, 0], possession: [0, 0] };
     this.events = [];
     this.setupKickoff(this.home);
+    // Partido de verdad (no el de fondo del menú ni las pruebas): empieza saliendo del vestuario.
+    if (opts.walkOut && !this.small) this.walkOut(this.home);
   }
 
   get players() { return [...this.home.players, ...this.away.players]; }
@@ -484,7 +491,11 @@ export class Match {
     p.mustPass = mustPass;
     p.stealCD = 0.4;
     p.holdT = 0;
-    p.thinkT = 0.35 + Math.random() * 0.45;
+    // Recibe, mira, controla y juega: lo que tarda depende del ritmo elegido (con un rival encima, menos).
+    const pace = this.pace, rival = p.team.opponent?.nearestTo(p.x, p.y);
+    const pressed = rival && Math.hypot(rival.x - p.x, rival.y - p.y) < pace.pressDist;
+    p.thinkT = pressed ? pace.pressured + Math.random() * 0.15
+      : pace.control[0] + Math.random() * (pace.control[1] - pace.control[0]);
     p.touchCD = 0;
     // Primer control: durante un instante atrae el balón al pie, delante y hacia donde quiere ir.
     p.trapT = PLAYER.trapTime;
@@ -494,6 +505,7 @@ export class Match {
 
   onKick(p, type) {
     this.offsideOnKick(p);
+    noteKick(this, p, type);
     if (this.state !== 'play' && this.state !== 'restart' && this.state !== 'kickoff') return;
     if (type === 'shot') this.stats.shots[p.team === this.home ? 0 : 1]++;
     sfx.kick(type === 'shot' ? 1 : type === 'loft' ? 0.8 : 0.55);
@@ -507,6 +519,18 @@ export class Match {
     if (F.small !== this.small) setField(this.small);
     this.time += dt;
     this.messageT = Math.max(0, this.messageT - dt);
+
+    // Escena del túnel de vestuarios (entrada al descanso o al final, salida a la segunda parte).
+    if (this.tunnelShow) {
+      const show = this.tunnelShow;
+      this.ball.update(dt);
+      show.update(dt);                 // después: si el árbitro lleva el balón, lo coloca en su mano
+      if (show.done) this.afterTunnel();
+      return;
+    }
+    // Descanso con todos en el vestuario (menú) o partido acabado: nada se mueve.
+    if (this.state === 'interval' || this.state === 'over') return;
+    recordFrame(this, dt);             // registro de goles (solo en modo desarrollo)
 
     if (this.state === 'goal' || this.state === 'half' || this.state === 'end') {
       this.stateT -= dt;
@@ -563,7 +587,10 @@ export class Match {
       if (this.state === 'play') this.checkOffside();
       if (this.state !== 'play') return;
       if (ev) this.handleEvent(ev);
-      else if (this.clock >= this.halfDuration && !this.training) this.endHalf();
+      // Al cumplirse el tiempo, el árbitro no pita en mitad de una ocasión: espera a que acabe
+      // (como mucho EXTRA_MAX segundos más), igual para los dos equipos.
+      else if (this.clock >= this.halfDuration && !this.training &&
+        (this.clock >= this.halfDuration + EXTRA_MAX || !this.dangerPlay())) this.endHalf();
     }
   }
 
@@ -645,6 +672,12 @@ export class Match {
       ball.lastTouch = p;
       return;
     }
+    // Tú, al soltar la dirección con el balón cerca: lo pisas y se queda contigo (no se te escapa).
+    if (p.human && ml < 0.2 && d < 1.6 && ball.z < 0.3) {
+      const k = 1 - Math.exp(-PLAYER.stopBall * dt);
+      ball.vx += (p.vx - ball.vx) * k; ball.vy += (p.vy - ball.vy) * k;
+      return;                 // (y no le da otro toque hacia delante mientras frena)
+    }
     if (sp < 0.8) return;
 
     // Corriendo: toca el balón cuando lo tiene delante y a su alcance.
@@ -654,7 +687,7 @@ export class Match {
     const clumsy = Math.max(0, 1.1 - p.skill);
     // Se toca según la velocidad a la que quiere ir (al arrancar aún va despacio, pero acelera enseguida).
     const want = (sp + Math.max(sp, Math.min(1, ml) * p.maxSpeed * p.skill * PLAYER.dribbleSpeed)) / 2;
-    const push = want * (PLAYER.touchPush + Math.random() * 0.12 + clumsy * 0.8);
+    const push = want * ((p.human ? PLAYER.humanTouchPush : PLAYER.touchPush) + Math.random() * (p.human ? 0.05 : 0.12) + clumsy * 0.8);
     const ang = (Math.random() - 0.5) * (0.05 + clumsy * 0.9);
     const c = Math.cos(ang), s = Math.sin(ang);
     ball.vx = (mx * c - my * s) * push;
@@ -752,6 +785,19 @@ export class Match {
       const dEff = gkHands ? d - KEEPER.priority : d;
       if (d < reach && ball.z < maxZ && dEff < bestD && (!airborne || gkHands)) { best = p; bestD = dEff; bestDist = d; }
 
+      // Ritmo pausado: un balón a media altura, sin rivales cerca y lejos del área rival, se controla
+      // (pecho, muslo) en vez de rematarlo a la primera.
+      if (this.pace.cushion && !p.human && !p.isGK && p.state === 'normal' && d < PLAYER.controlDist + 0.3 &&
+          rel >= 0.6 && rel < 1.4 && p.team.progress(p.x) < 0.78 &&
+          Math.hypot(ball.vx - p.vx, ball.vy - p.vy) < PLAYER.controlMaxSpeed) {
+        const rival = p.team.opponent.nearestTo(p.x, p.y);
+        if (!rival || Math.hypot(rival.x - p.x, rival.y - p.y) > 3) {
+          this.giveBall(p);
+          ball.vx = p.vx; ball.vy = p.vy;      // amortigua: el balón le cae a los pies
+          p.stealCD = 0.25;
+          return;
+        }
+      }
       // Cabezazos y voleas automáticos de la IA (también saltando).
       if (!p.human && !p.isGK && (p.state === 'normal' || airborne) &&
           d < PLAYER.headReach && rel >= 0.6 && ball.z < p.headZ) {
@@ -847,14 +893,10 @@ export class Match {
 
   aiAerial(p) {
     const ball = this.ball;
-    const t = p.team;
-    const attacking = t.progress(p.x) > 0.7;
-    let dx, dy;
-    if (attacking) { dx = t.oppGoalX - p.x; dy = CY + (Math.random() - 0.5) * 6 - p.y; }
-    else { dx = t.dir * 10; dy = (p.y < CY ? -1 : 1) * 4 + (Math.random() - 0.5) * 8; }
     const type = ball.z - p.z > 1.3 ? 'header' : 'volley';
-    p.kick(ball, dx, dy, attacking ? 0.85 : 0.7, type);
-    this.onKick(p, attacking ? 'shot' : 'ground');
+    const play = p.team.aerialPlay(this, p, type);
+    p.kick(ball, play.dx, play.dy, play.power, type);
+    this.onKick(p, play.shot ? 'shot' : 'ground');
   }
 
   inOwnBox(p) {
@@ -871,6 +913,7 @@ export class Match {
         ? (this.home.dir < 0 ? this.home : this.away)
         : (this.home.dir > 0 ? this.home : this.away);
       scorer.score++;
+      onGoal(this, scorer);
       this.state = 'goal';
       this.stateT = 3;
       this.lastScorer = scorer;
@@ -898,8 +941,31 @@ export class Match {
     }
   }
 
+  // ¿Hay una ocasión en marcha? Alguien con el balón cerca del área rival (a menos de unos 30 m de
+  // la portería), un tiro o un balón que va hacia una portería, o un balón suelto cerca de un área.
+  dangerPlay() {
+    const b = this.ball, o = b.owner;
+    const ss = shotScale();
+    const gDist = (x, y) => Math.min(dist(x, y, F.x0, CY), dist(x, y, F.x1, CY));
+    if (o) return !o.isGK && dist(o.x, o.y, o.team.oppGoalX, CY) < 30 * ss;
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp > 6) {
+      // Va hacia una portería: dónde estará en 2 s.
+      const t = 2, nx = b.x + b.vx * t, ny = b.y + b.vy * t;
+      if (gDist(nx, ny) < gDist(b.x, b.y) && gDist(b.x, b.y) < 40 * ss) return true;
+    }
+    return gDist(b.x, b.y) < 20 * ss;
+  }
+
   endHalf() {
     sfx.whistle(1.2);
+    // En el campo grande: se paran, descansan y se van al vestuario por el túnel.
+    if (!this.small) {
+      this.state = this.half === 1 ? 'half' : 'end';
+      this.show(this.half === 1 ? 'Descanso' : 'Final del partido', 3.5);
+      this.tunnelShow = new TunnelShow(this, 'in');
+      return;
+    }
     if (this.half === 1) {
       this.state = 'half';
       this.stateT = 3;
@@ -909,6 +975,55 @@ export class Match {
       this.stateT = 9999;
       this.show('Final del partido', 9999);
     }
+  }
+
+  // Al acabar la escena del túnel.
+  afterTunnel() {
+    const show = this.tunnelShow;
+    this.tunnelShow = null;
+    if (show.mode === 'in') {
+      this.state = this.state === 'half' ? 'interval' : 'over';
+      return;
+    }
+    // Ya están todos en su sitio: saque de centro de la segunda parte.
+    for (const e of [...this.players, this.referee, ...this.linesmen]) e.hidden = false;
+    this.ball.reset(L / 2, CY);
+    this.giveBall(this.restartTaker, true);
+    this.state = 'kickoff';
+    this.restartWait = 1.6;
+    this.whistled = false;
+    this.kickDelay = 0.3 + Math.random() * 0.5;
+    this.show(this.half === 1 ? 'Saque inicial' : 'Segunda parte', 1.6);
+  }
+
+  // Tras el menú del descanso: segunda parte. Sale del túnel el trío arbitral (el árbitro con el balón,
+  // que deja en el centro) y detrás los dos equipos, en dos filas; cada uno va a su sitio del saque.
+  startSecondHalf() {
+    this.half = 2;
+    this.clock = 0;
+    for (const p of this.players) p.stamina = Math.min(1, p.stamina + FATIGUE.halfTime);
+    for (const t of this.teams) t.dir *= -1;
+    this.walkOut(this.away);
+  }
+
+  // Salida del vestuario hasta el saque de centro de `team` (al empezar el partido y tras el descanso).
+  walkOut(team) {
+    this.setupKickoff(team);
+    // El balón espera en el centro; quien saca lo recibe al llegar a su sitio.
+    this.ball.owner = null;
+    for (const p of this.players) p.hasBall = false;
+    const r = this.referee;
+    const out = { ref: { x: r.x, y: r.y }, linesmen: [], players: [] };
+    for (const l of this.linesmen) {
+      out.linesmen.push({ e: l, x: l.half ? L * 0.75 : L * 0.25, y: l.side < 0 ? -1.2 : W + 1.2, fx: 0, fy: -l.side });
+    }
+    const hp = this.home.players, ap = this.away.players;
+    for (let i = 0; i < Math.max(hp.length, ap.length); i++) {
+      for (const [p, lane] of [[hp[i], -1], [ap[i], 1]]) if (p) out.players.push({ e: p, x: p.x, y: p.y, fx: p.fx, fy: p.fy, lane });
+    }
+    this.state = 'walkon';
+    this.messageT = 0;
+    this.tunnelShow = new TunnelShow(this, 'out', out);
   }
 
   afterPause() {

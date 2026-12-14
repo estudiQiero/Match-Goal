@@ -5,6 +5,7 @@ import { Human } from './human.js';
 import { Renderer } from './render.js';
 import { makeInput, setupTouch, schemeLabel, KEY_ACTIONS, getKeys, setKeys, resetKeys, keyLabel, rememberLabel, getPadMap, setPadMap, resetPadMap, connectedPads, padPressed } from './input.js';
 import { sfx } from './sound.js';
+import { goalLogAll, goalLogCount, goalLogClear } from './goallog.js';
 import { drawIcon, frameImage, pixelBox, pixelArrow } from './icons.js';
 import { setTextFont } from './pixelfont.js';
 
@@ -25,6 +26,9 @@ const DEFAULTS = {
   difficulty: 'normal',
   sound: true,
   screenFx: 'scanlines',
+  view: 'lejana',
+  dev: 'off',
+  pace: 'pausado',
   home: { name: 'Rojos', color: 0, formation: '4-4-2', mentality: 'equilibrada', passing: 'mixto' },
   away: { name: 'Azules', color: 1, formation: '4-3-3', mentality: 'equilibrada', passing: 'mixto' },
 };
@@ -73,6 +77,7 @@ if (!$('#training').value) $('#training').value = '0-0';   // opción guardada q
 $('#training-field').value = prefs.trainingField === 'small' ? 'small' : 'big';
 $('#half').value = prefs.halfMinutes;
 $('#difficulty').value = prefs.difficulty;
+$('#pace').value = prefs.pace;
 // Efecto de pantalla: líneas de barrido por encima de todo, sin tocar el dibujo del juego
 function applyScreenFx() { document.body.classList.toggle('scanlines', prefs.screenFx === 'scanlines'); }
 $('#screen-fx').value = prefs.screenFx;
@@ -82,6 +87,59 @@ $('#screen-fx').addEventListener('change', () => {
   applyScreenFx();
 });
 applyScreenFx();
+
+// Vista: lejana (más campo y más jugadores), media o cercana. En Opciones, en la pausa y con la tecla V.
+function applyView() {
+  renderer.setView(prefs.view);
+  $('#view').value = prefs.view;
+  $('#view-btn').textContent = `Vista: ${prefs.view}`;
+}
+function setView(v) { prefs.view = v; savePrefs(prefs); applyView(); }
+const VIEW_ORDER = ['lejana', 'media', 'cercana'];
+const nextView = () => VIEW_ORDER[(VIEW_ORDER.indexOf(prefs.view) + 1) % VIEW_ORDER.length];
+$('#view').addEventListener('change', () => setView($('#view').value));
+$('#view-btn').addEventListener('click', () => setView(nextView()));
+window.addEventListener('keydown', e => {
+  if (e.code !== 'KeyV' || e.repeat || !match) return;
+  // (Si la V es una tecla de control de alguien, no cambia la vista.)
+  if (['p1', 'p2'].some(k => Object.values(getKeys(k)).flat().includes('KeyV'))) return;
+  setView(nextView());
+});
+applyView();
+// Modo desarrollo: muestra en el partido el botón DEV, que va pasando por las ayudas de color
+// (zonas de mi equipo → zonas del rival → nada).
+const DEV_STEPS = [[null, 'DEV'], ['mine', 'ZONAS'], ['rival', 'RIVAL']];
+let devStep = 0;
+function applyDev() {
+  document.body.classList.toggle('dev', prefs.dev === 'on');
+  if (prefs.dev !== 'on') devStep = 0;
+  renderer.devZones = DEV_STEPS[devStep][0];
+  $('#dev-btn').textContent = DEV_STEPS[devStep][1];
+  $('#dev-btn').classList.toggle('on', devStep > 0);
+}
+$('#dev-mode').value = prefs.dev;
+$('#dev-mode').addEventListener('change', () => {
+  prefs.dev = $('#dev-mode').value;
+  savePrefs(prefs);
+  applyDev();
+});
+// Registro de goles (se guarda en este navegador): descargar como JSON o borrar.
+function updateGoalLogButtons() {
+  const n = goalLogCount();
+  $('#goallog-dl').textContent = `Descargar goles (${n})`;
+  $('#goallog-dl').disabled = $('#goallog-clear').disabled = n === 0;
+}
+$('#goallog-dl').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(goalLogAll(), null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `goles-match-goal-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+$('#goallog-clear').addEventListener('click', () => { goalLogClear(); updateGoalLogButtons(); });
+$('#dev-btn').addEventListener('click', e => { devStep = (devStep + 1) % DEV_STEPS.length; applyDev(); e.currentTarget.blur(); });
+applyDev();
 // Marcador y textos del partido con Bitcount Prop Single; los menús, con Pixel Code (en el CSS).
 setTextFont('bitcount');
 $('#sound').checked = prefs.sound;
@@ -333,7 +391,7 @@ function startMatch() {
   if (home.color === away.color) away.color = (away.color + 1) % COLORS.length;
   Object.assign(prefs, {
     mode: $('#mode').value, halfMinutes: +$('#half').value,
-    difficulty: $('#difficulty').value, sound: $('#sound').checked, home, away,
+    difficulty: $('#difficulty').value, pace: $('#pace').value, sound: $('#sound').checked, home, away,
     training: $('#training').value,
     trainingField: $('#training-field').value,
   });
@@ -347,13 +405,16 @@ function startMatch() {
     gkColor: t.color === 3 ? '#2f6fe0' : '#f2c230',
   });
   match = new Match({
+    walkOut: true,                 // empieza con los equipos saliendo del vestuario
     halfMinutes: prefs.halfMinutes,
+    pace: prefs.pace,
     home: mk(home, mode === 'cpu'),
     away: mk(away, mode !== '2p'),
     training: mode === 'training'
       ? (([mates, rivals]) => ({ mates, rivals, small: $('#training-field').value === 'small' }))($('#training').value.split('-').map(Number))
       : null,
   });
+  match.devLog = prefs.dev === 'on';     // registro de goles para estudiar al portero
 
   if (mode === '1p' || mode === 'training') {
     const src = [{ type: 'keys', scheme: 'solo' }, { type: 'pad', index: 0 }];
@@ -379,9 +440,18 @@ $('#play').addEventListener('click', startMatch);
 
 // ---------- Pausa y cambios tácticos ----------
 
-function openPause() {
-  if (!match || match.state === 'end') return;
+// kind: 'pause' (pausa normal), 'half' (descanso, todos en el vestuario) o 'final' (partido acabado).
+let pauseKind = 'pause';
+function openPause(kind = 'pause') {
+  if (!match) return;
+  if (kind === 'pause' && (match.tunnelShow || ['end', 'interval', 'over', 'walkon'].includes(match.state))) return;
+  pauseKind = kind;
   paused = true;
+  $('#pause h2').textContent = kind === 'half' ? 'Descanso · Tácticas' : kind === 'final' ? 'Final del partido' : 'Pausa · Tácticas';
+  $('#resume').textContent = kind === 'half' ? 'Jugar la segunda parte' : kind === 'final' ? 'Volver al menú' : 'Continuar';
+  $('#quit').style.display = kind === 'final' ? 'none' : '';
+  $('#pause-teams').style.display = kind === 'final' ? 'none' : '';
+  updateGoalLogButtons();
   const box = $('#pause-teams');
   box.innerHTML = '';
   for (const t of match.teams) {
@@ -403,15 +473,30 @@ function openPause() {
   }
   const [h, a] = match.stats.possession;
   const pos = h + a > 0 ? Math.round(h / (h + a) * 100) : 50;
+  const score = kind === 'pause' ? '' : `${match.home.name} ${match.home.score} - ${match.away.score} ${match.away.name} · `;
   $('#pause-stats').textContent =
-    `Posesión ${pos}% - ${100 - pos}% · Tiros ${match.stats.shots[0]} - ${match.stats.shots[1]}`;
+    `${score}Posesión ${pos}% - ${100 - pos}% · Tiros ${match.stats.shots[0]} - ${match.stats.shots[1]}`;
   $('#pause').hidden = false;
 }
 
-function closePause() { $('#pause').hidden = true; paused = false; last = performance.now(); document.activeElement?.blur(); }
+function closePause() {
+  if (pauseKind === 'final') return toMenu();
+  $('#pause').hidden = true; paused = false; last = performance.now(); document.activeElement?.blur();
+  // Del descanso se sale al campo por el túnel.
+  if (pauseKind === 'half' && match?.state === 'interval') match.startSecondHalf();
+  pauseKind = 'pause';
+}
+
+// Escena del túnel: Esc, un toque o un clic la saltan.
+function skipTunnel() {
+  if (!match?.tunnelShow) return false;
+  match.tunnelShow.skip();
+  return true;
+}
 
 function toMenu() {
   match = null;
+  pauseKind = 'pause';
   paused = true;
   $('#pause').hidden = true;
   $('#menu').hidden = false;
@@ -424,9 +509,12 @@ $('#quit').addEventListener('click', toMenu);
 $('#pause-btn').addEventListener('click', () => (paused ? closePause() : openPause()));
 
 window.addEventListener('keydown', e => {
+  // Espacio salta la escena del túnel (con un fundido a negro).
+  if (e.code === 'Space' && match?.tunnelShow && !paused) { e.preventDefault(); skipTunnel(); return; }
   if (e.code === 'Escape') {
     if (!match) return;
-    if (match.state === 'end') return toMenu();
+    if (!paused && skipTunnel()) return;
+    if (match.state === 'over' && !paused) return openPause('final');
     if (paused) closePause(); else openPause();
   }
   // Intro empieza el partido, salvo si está sobre un botón o un campo del menú (ahí lo pulsa).
@@ -434,8 +522,8 @@ window.addEventListener('keydown', e => {
   if (!match && e.code === 'Enter' && !$('#menu').hidden && !['BUTTON', 'SELECT', 'INPUT'].includes(tag)) startMatch();
 });
 canvas.addEventListener('pointerdown', e => {
-  if (match?.state === 'end') return toMenu();
   if (!match || paused) return;
+  if (skipTunnel()) return;
   // Marcador: abrir las estrategias y cambiar la tuya sin parar el partido.
   const r = canvas.getBoundingClientRect();
   const { change } = renderer.hudTap(e.clientX - r.left, e.clientY - r.top);
@@ -481,6 +569,9 @@ function frame(t) {
       renderer.updateCamera(match, dt);
     }
     renderer.draw(match, match.humans);
+    // Todos en el vestuario: menú del descanso o del final.
+    if (!paused && match.state === 'interval') openPause('half');
+    else if (!paused && match.state === 'over') openPause('final');
   } else {
     drawAttract(dt);
   }
@@ -499,6 +590,9 @@ function drawAttract(dt) {
   sfx.setEnabled(false);
   const steps = Math.ceil(dt / (1 / 120));
   for (let i = 0; i < steps; i++) demo.update(dt / steps);
+  // El de fondo no tiene menús: sale solo a la segunda parte y al acabar empieza otro.
+  if (demo.state === 'interval') demo.startSecondHalf();
+  else if (demo.state === 'over') { demo = null; return; }
   sfx.setEnabled(prefs.sound);
   renderer.updateCamera(demo, dt);
   renderer.draw(demo, []);

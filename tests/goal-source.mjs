@@ -11,6 +11,7 @@ for (let g = 0; g < 4; g++) {
   m.onKick = (p, type) => { ok(p, type); lastKick = { type, p, x: p.x, y: p.y, gk: p.isGK }; };
   let prev = m.state;
   while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
     m.update(1 / 120);
     if (m.state === 'goal' && prev !== 'goal') {
       const lt = m.ball.lastTouch;

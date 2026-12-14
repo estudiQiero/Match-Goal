@@ -9,6 +9,7 @@ for (let g = 0; g < 4; g++) {
     away: { name: 'B', color: COLORS[1], cpu: true, skill: 1, formation: '4-3-3' } });
   let prevState = m.state, steps = 0;
   while (m.state !== 'end' && steps < 120 * 60 * 10) {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
     m.update(1 / 120); steps++;
     if (m.state !== prevState && (m.state === 'restart')) restarts[m.message] = (restarts[m.message] || 0) + 1;
     prevState = m.state;

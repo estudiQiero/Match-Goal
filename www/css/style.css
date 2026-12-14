@@ -143,6 +143,14 @@ button:hover { filter: brightness(1.1); }
 body.playing #pause-btn { display: grid; place-items: center; }
 #pause-btn canvas { width: 32px; height: 32px; image-rendering: pixelated; }
 
+/* Botón DEV (ayudas de desarrollo), debajo del de pausa; solo con el modo desarrollo activado. */
+#dev-btn { display: none; position: fixed; top: 68px; left: 12px; min-width: 48px; height: 32px; padding: 0 6px;
+  font: 12px 'Pixel Code', monospace; color: #f4f4ec; background: rgba(0,0,0,0.55);
+  border: 2px solid rgba(255,255,255,0.6); z-index: 20; cursor: pointer; }
+#dev-btn.on { color: #ffd23f; border-color: #ffd23f; }
+body.playing.dev #dev-btn { display: block; }
+body:not(.dev) .dev-only { display: none !important; }
+
 /* Controles táctiles */
 #touch { display: none; }
 #touch.touch { display: block; }

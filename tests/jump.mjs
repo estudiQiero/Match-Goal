@@ -54,6 +54,7 @@ for (let g = 0; g < 3; g++) {
     away: { name: 'B', color: COLORS[1], cpu: true, skill: 1 } });
   const prev = new Map();
   while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
     const k = m.ball.kickId;
     m.update(1 / 120);
     for (const p of m.players) {

@@ -1,7 +1,11 @@
 import { PITCH, PLAYER, WALLS, FIELD, RESTART } from './config.js';
 import { WEAR_CELL, WEAR_PAD, WEAR_W, WEAR_H } from './match.js';
 import { drawPixelText, pixelTextWidth } from './pixelfont.js';
+import { TUNNEL, TUNNEL_BACK } from './tunnel.js';
+// Final de una parte: segundos que la cámara se queda quieta, y que tarda en coger su velocidad hacia el túnel.
+const CAM_HOLD = 2, CAM_EASE = 4;
 import { FORMATIONS, MENTALITIES } from './tactics.js';
+import { ZONES, teamAreas, coverage, cellRect } from './zones.js';
 import { playerSprite, kitFor, pickDir, hasDir, dirFor, hasAnim, frameCount, SPRITE_H, ANIM_FPS } from './sprites.js';
 
 // Tamaño del píxel del sprite en pantalla (px CSS por píxel del dibujo). ×2 = «pixel gordo».
@@ -17,8 +21,11 @@ const REF_W = 720, REF_H = 360;
 // Tamaño del píxel gordo para una pantalla de w × h px CSS con dpr píxeles físicos por px CSS:
 // el mayor que deja ver el trozo de campo de referencia, sin pasar de MAX_PIXEL y ajustado a un
 // número entero de píxeles físicos (así el pixel art sigue nítido, sin bordes borrosos).
-export function pixelSize(w, h, dpr) {
-  const want = Math.min(MAX_PIXEL, w / REF_W, h / REF_H);
+// zoom: vista de la cámara. 1 = cercana (la de siempre); media, 3/4; lejana, la mitad: jugadores más
+// pequeños, se ve más campo y más jugadores (más estrategia).
+export const VIEWS = { lejana: 0.5, media: 0.75, cercana: 1 };
+export function pixelSize(w, h, dpr, zoom = 1) {
+  const want = Math.min(MAX_PIXEL, w / REF_W, h / REF_H) * zoom;
   const dev = Math.max(Math.max(1, Math.round(dpr)), Math.round(want * dpr));   // mínimo: 1 px CSS
   return dev / dpr;
 }
@@ -111,7 +118,9 @@ export class Renderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.tilt = 0.6;        // inclinación hacia abajo (rad)
+    this.tunnel = { slide: 0, doors: 0 };
     this.dist = 55;         // distancia de la cámara al punto que mira (m)
+    this.view = 'lejana';   // 'lejana' | 'media' | 'cercana' (ver VIEWS); se cambia con setView
     this.camX = L / 2;
     this.camY = CY;
     this.resize();
@@ -126,7 +135,7 @@ export class Renderer {
     this.canvas.style.width = this.w + 'px';
     this.canvas.style.height = this.h + 'px';
     this.dpr = dpr;
-    PIXEL = this.px = pixelSize(this.w, this.h, dpr);
+    PIXEL = this.px = pixelSize(this.w, this.h, dpr, VIEWS[this.view] ?? 1);
     this.hudPx = hudSize(this.px, dpr);
     // Píxeles por metro en el punto que mira la cámara: los que hacen que el jugador
     // (SPRITE_H píxeles de dibujo = PLAYER.height metros) se vea a PIXEL px por píxel.
@@ -135,6 +144,13 @@ export class Renderer {
     this.focal = this.s0 * this.dist;
     this.cy = this.h * 0.56;
     this.setupCam();
+  }
+
+  setView(view) {
+    if (!(view in VIEWS) || view === this.view) return;
+    this.view = view;
+    this._camYCache?.clear();
+    this.resize();
   }
 
   setupCam() {
@@ -161,8 +177,27 @@ export class Renderer {
     const b = match.ball;
     const lead = b.owner ? b.owner.vx * 0.5 : b.vx * 0.3;
     const k = Math.min(1, dt * 3.5);
-    this.camX += (b.x + lead - this.camX) * k;
-    this.camY += (b.y - this.camY) * k * 0.8;
+    // Escena del túnel: la cámara sube a mirarlo (más arriba de lo normal, hasta ver la fachada).
+    const ts = match.tunnelShow;
+    // Mirando al túnel; al final de la salida (toCenter) la cámara baja despacio al centro del campo.
+    const show = ts && !ts.done && !ts.cut && !ts.toCenter;
+    const center = ts && !ts.cut && ts.toCenter;
+    // Escena saltada (en negro): la cámara vuelve al balón de golpe.
+    if (match.tunnelShow?.cut) { this.camX = b.x; this.camY = b.y; }
+    const top = (this.hudBase ?? 30) + 4;
+    const tunnelY = show ? this.camYToSee(TUNNEL_BACK - 3, top) : 0;
+    // La salida del vestuario empieza ya mirando al túnel (viene de un menú, no hay nada que seguir).
+    if (show && match.tunnelShow.mode === 'out' && !match.tunnelShow.camSet) {
+      match.tunnelShow.camSet = true;
+      this.camX = TUNNEL.x; this.camY = tunnelY;
+    }
+    const [tx, ty] = show ? [TUNNEL.x, tunnelY] : center ? [L / 2, CY] : [b.x + lead, b.y];
+    let slow = show ? 0.5 : center ? 0.16 : 1;
+    // Al pitar el final de una parte la cámara se queda quieta donde estaba (unos 2 s, mientras el
+    // árbitro va a por el balón) y luego arranca despacio hacia el túnel, cogiendo velocidad poco a poco.
+    if (show && ts.mode === 'in') slow = ts.t < CAM_HOLD ? 0 : 0.5 * Math.min(1, ((ts.t - CAM_HOLD) / CAM_EASE) ** 2);
+    this.camX += (tx - this.camX) * k * slow;
+    this.camY += (ty - this.camY) * k * slow * (show || center ? 1 : 0.8);
     // Si algo llegara a dar un valor inválido, la cámara vuelve al centro en vez de quedarse sin imagen.
     if (!Number.isFinite(this.camX)) this.camX = Number.isFinite(b.x) ? b.x : L / 2;
     if (!Number.isFinite(this.camY)) this.camY = Number.isFinite(b.y) ? b.y : CY;
@@ -172,16 +207,18 @@ export class Renderer {
     const maxY = this.camYToSee(W + BENCH_ZONE, this.h - 4);
     // Hacia arriba, igual: hasta que se vea la banda lejana y, detrás, la franja de la grada
     // (el público), justo por debajo del marcador.
-    const top = (this.hudBase ?? 30) + 4;   // solo el marcador cerrado: abrirlo no mueve la cámara
-    const minY = Math.min(maxY, this.camYToSee(-STAND_ZONE, top));
-    this.camY = Math.max(minY, Math.min(maxY, this.camY));
+    // (solo el marcador cerrado: abrirlo no mueve la cámara)
+    const minY = Math.min(maxY, show ? tunnelY : this.camYToSee(-STAND_ZONE, top));
+    // Al acabar la escena del túnel la cámara vuelve bajando suave, no de golpe.
+    if (this.camY < minY && !center) this.camY = Math.min(minY, this.camY + Math.max(0.02, (minY - this.camY) * Math.min(1, dt * 1.5)));
+    this.camY = Math.min(maxY, this.camY);
     this.setupCam();
   }
 
   // camY con el que el punto del suelo de coordenada y queda a la altura screenY de la pantalla.
   // (Cuanto más grande camY, más arriba se ve ese punto: se busca por bisección.)
   camYToSee(y, screenY) {
-    const key = `${y}|${screenY}|${this.w}|${this.h}`;
+    const key = `${y}|${screenY}|${this.w}|${this.h}|${this.px}`;
     this._camYCache ??= new Map();
     if (this._camYCache.has(key)) return this._camYCache.get(key);
     const ct = Math.cos(this.tilt), st = Math.sin(this.tilt);
@@ -211,11 +248,16 @@ export class Renderer {
     const b = match.ball;
     // Sombras: se pintan en la capa de píxeles del campo (ver pixelShadows).
     const shadows = [];
-    for (const p of [...match.players, ref, ...(match.linesmen || [])]) if (p.y < near) shadows.push([p.x, p.y, 0.42 * (1 - (p.z || 0) * 0.2), 0.30 - (p.z || 0) * 0.08]);
+    const people = [...match.players, ref, ...(match.linesmen || [])].filter(p => !p.hidden);
+    for (const p of people) if (p.y < near && !this.tunnelDrop(p.x, p.y)) shadows.push([p.x, p.y, 0.42 * (1 - (p.z || 0) * 0.2), 0.30 - (p.z || 0) * 0.08]);
     // La del balón se hace más pequeña y tenue cuanto más alto va (a 4–5 m, menos de la mitad).
-    if (b.y < near) shadows.push([b.x, b.y, 0.22 * Math.max(0.45, 1 - b.z * 0.12), Math.max(0.1, 0.30 - b.z * 0.04)]);
+    const carrier = match.tunnelShow?.carrier;        // el árbitro con el balón en la mano
+    if (b.y < near && !carrier) shadows.push([b.x, b.y, 0.22 * Math.max(0.45, 1 - b.z * 0.12), Math.max(0.1, 0.30 - b.z * 0.04)]);
     this.wearMap = match.wear;
+    this.tunnel = match.tunnelShow || { slide: 0, doors: 0 };
+    this.inShow = !!match.tunnelShow;
     this.drawPitch(shadows);
+    if (this.devZones && !match.tunnelShow) this.zoneOverlay(match, humans);
 
     // Objetos ordenados por profundidad (más lejos primero).
     const items = [];
@@ -224,17 +266,26 @@ export class Renderer {
       items.push({ y: CY - FIELD.goalWidth / 2 - 0.05, draw: () => this.goalBack(g) });
       items.push({ y: CY + FIELD.goalWidth / 2 + 0.05, draw: () => this.goalFront(g) });
     }
-    for (const p of [...match.players, ref, ...(match.linesmen || [])]) if (p.y < near) items.push({ y: p.y, draw: () => this.player(p) });
+    for (const p of people) if (p.y < near) items.push({ y: p.y, draw: () => this.player(p) });
+    // Túnel de vestuarios, detrás de la valla del medio campo.
+    { const { back } = this.tunnelGeo();
+      items.push({ y: back - 50, draw: () => this.tunnelBack() });
+      items.push({ y: back, draw: () => this.tunnelFront() }); }
     // Vallas publicitarias: cada panel ordenado en profundidad con los jugadores.
     for (const panel of this.boardPanels()) if (panel.y < near) items.push({ y: panel.y, draw: () => this.boardPanel(panel) });
-    if (b.y < near) items.push({ y: b.y + 0.01, draw: () => this.ball(b) });
+    if (carrier) { if (!carrier.hidden && carrier.y < near) items.push({ y: carrier.y + 0.01, draw: () => this.carriedBall(b, carrier) }); }
+    else if (b.y < near) items.push({ y: b.y + 0.01, draw: () => this.ball(b) });
     // El aro del jugador que manejas va en el suelo, por debajo de todos los dibujos.
-    for (const h of humans) if (h.player && h.player.y < near) this.humanGround(h);
+    const show = !match.tunnelShow;          // durante la escena del túnel, sin aros ni líneas
+    for (const h of humans) if (show && h.player && !h.player.hidden && h.player.y < near) this.humanGround(h);
     items.sort((a, z) => a.y - z.y);
     for (const it of items) it.draw();
 
-    for (const h of humans) { const line = h.previewLine?.(match); if (line) this.trajectoryLine(line); }
-    for (const h of humans) if (h.player && h.player.y < near) this.humanMarker(h);
+    for (const h of humans) { const line = show && h.previewLine?.(match); if (line) this.trajectoryLine(line); }
+    for (const h of humans) if (show && h.player && !h.player.hidden && h.player.y < near) this.humanMarker(h);
+    // Fundido a negro al saltar la escena del túnel.
+    const fade = match.tunnelShow?.fade || 0;
+    if (fade > 0) { c.fillStyle = `rgba(0,0,0,${fade})`; c.fillRect(0, 0, this.w, this.h); }
     PIXEL = this.hudPx;            // flechas del borde y marcador, con su propio tamaño de píxel
     this.edgeDots(match);
     this.hud(match, humans);
@@ -500,7 +551,14 @@ export class Renderer {
                  ['#18181c', 'GOAL', '#f2c230'], ['#2e8b57', 'MATCH GOAL', '#ffffff']];
     let n = 0;
     const add = (x0, y0, x1, y1) => { const [col, text, ink] = ads[n++ % ads.length]; out.push({ x0, y0, x1, y1, col, text, ink, y: (y0 + y1) / 2 }); };
-    for (let x = -E; x < L + E - 0.01; x += P) { add(x, -F, Math.min(x + P, L + E), -F); }            // banda lejana
+    // Banda lejana: un panel centrado en el medio campo, el que tapa el túnel de vestuarios.
+    const xs = [TUNNEL.x - TUNNEL.w / 2];
+    while (xs[0] > -E + 0.01) xs.unshift(Math.max(-E, xs[0] - P));
+    while (xs[xs.length - 1] < L + E - 0.01) xs.push(Math.min(L + E, xs[xs.length - 1] + P));
+    for (let i = 0; i < xs.length - 1; i++) {
+      add(xs[i], -F, xs[i + 1], -F);
+      if (Math.abs((xs[i] + xs[i + 1]) / 2 - TUNNEL.x) < 0.01) Object.assign(out[out.length - 1], { tunnel: true, y: -F - 0.12 });
+    }
     for (let x = -E; x < L + E - 0.01; x += P) { add(x, W + N, Math.min(x + P, L + E), W + N); }      // banda cercana
     for (const gx of [-E, L + E]) for (let y = -F; y < W + N - 0.01; y += P) add(gx, y, gx, Math.min(y + P, W + N));   // fondos
     this._panels = out;
@@ -508,6 +566,11 @@ export class Renderer {
   }
 
   boardPanel(b) {
+    // La valla del túnel se aparta deslizándose por detrás de la de al lado.
+    if (b.tunnel && this.tunnel.slide > 0) {
+      const d = TUNNEL.w * easeInOut(this.tunnel.slide);
+      b = { ...b, x0: b.x0 + d, x1: b.x1 + d, tunnel: false };
+    }
     const c = this.ctx, H = WALLS.height;
     const a = this.P(b.x0, b.y0, 0), bb = this.P(b.x1, b.y1, 0), ct = this.P(b.x1, b.y1, H), d = this.P(b.x0, b.y0, H);
     const minX = Math.min(a[0], bb[0]), maxX = Math.max(a[0], bb[0]);
@@ -527,6 +590,101 @@ export class Renderer {
     if (b.text && w > pixelTextWidth(b.text) * px * 1.2 && h > 8) {
       drawPixelText(c, b.text, (a[0] + bb[0] + ct[0] + d[0]) / 4, (a[1] + bb[1] + ct[1] + d[1]) / 4, px, b.ink, false);
     }
+  }
+
+  // ---------- Túnel de vestuarios ----------
+  // En el centro de la banda lejana, detrás de la valla: dos pilares y un dintel de hormigón,
+  // dos puertas metálicas que se abren hacia dentro y una rampa que baja hacia la oscuridad.
+  // this.tunnel = { slide: 0..1 (valla apartada), doors: 0..1 (puertas abiertas) }
+
+  quad(pts, fill) {
+    const c = this.ctx;
+    c.beginPath();
+    pts.forEach(([x, y, z], i) => { const [sx, sy] = this.P(x, y, z); if (i) c.lineTo(snap(sx), snap(sy)); else c.moveTo(snap(sx), snap(sy)); });
+    c.closePath(); c.fillStyle = fill; c.fill();
+  }
+
+  // Geometría del túnel en el mundo.
+  tunnelGeo() {
+    const T = TUNNEL, y0 = -WALLS.far - 0.25;
+    return { T, y0, back: y0 - T.depth, x0: T.x - T.w / 2, x1: T.x + T.w / 2, ix0: T.x - T.w / 2 + T.wall, ix1: T.x + T.w / 2 - T.wall };
+  }
+
+  // Profundidad de la rampa en un punto (0 fuera del túnel, negativa dentro): los jugadores bajan.
+  tunnelDrop(x, y) {
+    const { T, y0, ix0, ix1 } = this.tunnelGeo();
+    if (y >= y0 || x < ix0 - 0.3 || x > ix1 + 0.3) return 0;
+    return -T.drop * Math.min(1, (y0 - y) / T.depth);
+  }
+
+  // Luz que recibe un jugador en el túnel: 1 en el campo, baja por la rampa como su suelo y,
+  // pasada la puerta, se apaga del todo en poco más de un metro.
+  tunnelLight(x, y) {
+    const { T, y0, back, ix0, ix1 } = this.tunnelGeo();
+    if (y >= y0 || x < ix0 - 0.3 || x > ix1 + 0.3) return 1;
+    const t = Math.min(1, (y0 - y) / T.depth);
+    const ramp = 1 - 0.68 * Math.pow(t, 0.8);                 // al pie de la puerta, ~1/3 de luz
+    return y >= back ? ramp : Math.max(0, ramp * (1 - (back - y) / 1.3));
+  }
+
+  // Lo de detrás: rampa, muros, el pasillo oscuro y las puertas (que se abren hacia dentro).
+  tunnelBack() {
+    const { T, y0, back, x0, x1, ix0, ix1 } = this.tunnelGeo(), Dp = T.drop;
+    const a = this.P(T.x, y0)[0];
+    if (a < -this.w || a > this.w * 2) return;
+    const grey = v => `rgb(${v},${v + 2},${v + 5})`;
+    const zf = y => -Dp * Math.min(1, (y0 - y) / T.depth);     // altura del suelo de la rampa
+    // Remate de hormigón a ras de suelo alrededor de la rampa.
+    this.quad([[x0, y0, 0], [x1, y0, 0], [x1, back, 0], [x0, back, 0]], '#a3a69e');
+    // Rampa: baja y se oscurece hacia las puertas.
+    const n = 12;
+    for (let i = 0; i < n; i++) {
+      const ya = y0 - T.depth * i / n, yb = y0 - T.depth * (i + 1) / n, k = Math.pow(1 - i / n, 1.3);
+      this.quad([[ix0, ya, zf(ya)], [ix1, ya, zf(ya)], [ix1, yb, zf(yb)], [ix0, yb, zf(yb)]], grey(Math.round(30 + 100 * k)));
+    }
+    // Caras interiores de los muros (del suelo de la rampa hasta el borde).
+    for (let i = 0; i < n; i++) {
+      const ya = y0 - T.depth * i / n, yb = y0 - T.depth * (i + 1) / n, k = Math.pow(1 - i / n, 1.1);
+      const col = grey(Math.round(60 + 110 * k));
+      for (const x of [ix0, ix1]) this.quad([[x, ya, zf(ya)], [x, yb, zf(yb)], [x, yb, 0], [x, ya, 0]], col);
+    }
+    // Bordes de los muros, un poco más altos que el césped.
+    for (const [px0, px1] of [[x0, ix0], [ix1, x1]]) {
+      this.quad([[px0, y0, 0.25], [px1, y0, 0.25], [px1, back, 0.25], [px0, back, 0.25]], '#eef0ea');
+      this.quad([[px0, y0, 0], [px1, y0, 0], [px1, y0, 0.25], [px0, y0, 0.25]], '#c7c9c1');
+    }
+    // El pasillo, a oscuras, y las dos hojas de la puerta con bisagra en el marco.
+    const fl = -Dp, D = T.doorH;
+    this.quad([[ix0, back, fl], [ix1, back, fl], [ix1, back, fl + D], [ix0, back, fl + D]], '#08090a');
+    const ang = easeInOut(this.tunnel.doors) * 1.5, hw = (ix1 - ix0) / 2;
+    for (const [hx, sg] of [[ix0, 1], [ix1, -1]]) {
+      const fx = hx + sg * hw * Math.cos(ang), fy = back - hw * Math.sin(ang);
+      const lit = 1 - easeInOut(this.tunnel.doors) * 0.6;
+      const at = (t, z) => [hx + (fx - hx) * t, back + (fy - back) * t, fl + z];
+      const sh = c => `rgb(${c.map(v => Math.round(v * lit)).join(',')})`;
+      this.quad([at(0, 0), at(1, 0), at(1, D), at(0, D)], sh([60, 92, 80]));
+      this.quad([at(0.08, 0.95), at(0.92, 0.95), at(0.92, 1.05), at(0.08, 1.05)], sh([160, 180, 170]));
+      this.quad([at(0.3, 1.35), at(0.7, 1.35), at(0.7, 1.75), at(0.3, 1.75)], sh([27, 39, 35]));
+    }
+  }
+
+  // Lo de delante: la fachada bajo la grada con el marco de la puerta y el rótulo. Tapa a los que ya han entrado.
+  tunnelFront() {
+    const { T, back, x0, x1, ix0, ix1 } = this.tunnelGeo(), fl = -T.drop, D = T.doorH, top = T.height;
+    const a = this.P(T.x, back)[0];
+    if (a < -this.w || a > this.w * 2) return;
+    const m = 0.9;     // la fachada sobresale a los lados
+    this.quad([[x0 - m, back, fl], [ix0, back, fl], [ix0, back, top], [x0 - m, back, top]], '#d8dad2');
+    this.quad([[ix1, back, fl], [x1 + m, back, fl], [x1 + m, back, top], [ix1, back, top]], '#d8dad2');
+    this.quad([[ix0, back, fl + D], [ix1, back, fl + D], [ix1, back, top], [ix0, back, top]], '#d8dad2');
+    // Marco de la puerta y remate superior.
+    this.quad([[ix0 - 0.15, back, fl], [ix0, back, fl], [ix0, back, fl + D + 0.15], [ix0 - 0.15, back, fl + D + 0.15]], '#7d8a84');
+    this.quad([[ix1, back, fl], [ix1 + 0.15, back, fl], [ix1 + 0.15, back, fl + D + 0.15], [ix1, back, fl + D + 0.15]], '#7d8a84');
+    this.quad([[ix0 - 0.15, back, fl + D], [ix1 + 0.15, back, fl + D], [ix1 + 0.15, back, fl + D + 0.15], [ix0 - 0.15, back, fl + D + 0.15]], '#7d8a84');
+    this.quad([[x0 - m, back, top], [x1 + m, back, top], [x1 + m, back - 0.5, top], [x0 - m, back - 0.5, top]], '#f2f3ee');
+    const l = this.P(T.x, back, (fl + D + 0.15 + top) / 2), hgt = Math.abs(this.P(T.x, back, top)[1] - this.P(T.x, back, fl + D + 0.15)[1]);
+    const px = Math.max(1, Math.floor(hgt * 0.55 / 7));
+    if (hgt > 7) drawPixelText(this.ctx, 'VESTUARIOS', l[0], l[1], px, '#2a3a34', false);
   }
 
   // ---------- Porterías ----------
@@ -661,7 +819,10 @@ export class Renderer {
     c.save();
     // Pies en el punto del suelo, ajustados a píxel entero para que el pixel art no se emborrone.
     // Saltando, el dibujo sube (a la escala de los sprites) y la sombra se queda en el suelo.
-    const lift = Math.round((p.z || 0) * this.s0 / PIXEL) * PIXEL;
+    const drop = this.tunnelDrop(p.x, p.y);
+    const lift = Math.round(((p.z || 0) + drop) * this.s0 / PIXEL) * PIXEL;
+    // En la rampa del vestuario le llega menos luz; pasada la puerta se funde con la oscuridad.
+    const light = this.tunnelLight(p.x, p.y);
     c.translate(Math.round(x), Math.round(y) - bob * PIXEL - lift);
     if (falling) { /* dibujo propio */ }
     else if (p.state === 'slide') c.rotate(-face * 1.2);
@@ -676,7 +837,8 @@ export class Renderer {
     if (mirror) c.scale(-1, 1);
     c.imageSmoothingEnabled = false;
     // Todos los jugadores con el mismo tamaño de píxel, estén cerca o lejos.
-    c.drawImage(spr.canvas, -spr.ax * PIXEL, -spr.ay * PIXEL, spr.canvas.width * PIXEL, spr.canvas.height * PIXEL);
+    const img = light < 1 ? shaded(spr.canvas, light) : spr.canvas;
+    if (light > 0) c.drawImage(img, -spr.ax * PIXEL, -spr.ay * PIXEL, spr.canvas.width * PIXEL, spr.canvas.height * PIXEL);
     c.restore();
 
     // Tarjeta (amarilla o roja) encima de la cabeza del jugador amonestado durante unos segundos.
@@ -703,7 +865,7 @@ export class Renderer {
     }
 
     // Cansancio: tres puntos encima de la cabeza (el jugador que manejas lo lleva en el aro del suelo).
-    if (p.stamina !== undefined && !p.human && p.state !== 'slide' && p.state !== 'fallen' && p.state !== 'dive') {
+    if (p.stamina !== undefined && !p.human && !this.inShow && p.state !== 'slide' && p.state !== 'fallen' && p.state !== 'dive') {
       const dots = FATIGUE_DOTS[p.fatigueLevel];
       const S = 2, G = 1, w = (3 * S + 2 * G) * PIXEL;
       const bx = snap(x - w / 2), by = snap(y - lift - (SPRITE_H + 3 + S) * PIXEL);
@@ -717,9 +879,23 @@ export class Renderer {
   }
 
   // Balón en píxeles: blanco, sin contorno, con volumen en grises (luz de arriba a la izquierda).
-  ball(b) {
+  // Balón en la mano de alguien (el árbitro al entrar y salir del vestuario): a la altura de la cadera,
+  // a su lado, y con la misma luz que él junto al túnel.
+  carriedBall(b, e) {
+    const light = this.tunnelLight(e.x, e.y);
+    if (light < 0.45) return;                        // a oscuras dentro del pasillo, no se ve
+    const [x, y] = this.P(e.x, e.y);
+    const lift = Math.round(this.tunnelDrop(e.x, e.y) * this.s0 / PIXEL) * PIXEL;
+    const side = Math.abs(e.fx) > 0.7 ? e.fx * 4 : e.fy < 0 ? 6 : -6;   // mano derecha (o delante, de perfil)
+    const at = [x + side * PIXEL, y - lift - SPRITE_H * 0.42 * PIXEL, this.P(e.x, e.y)[2]];
+    this.ctx.globalAlpha = Math.min(1, (light - 0.45) / 0.3);
+    this.ball(b, at);
+    this.ctx.globalAlpha = 1;
+  }
+
+  ball(b, at = null) {
     const c = this.ctx;
-    const [x, y, k] = this.P(b.x, b.y, b.z);
+    const [x, y, k] = at || this.P(b.x, b.y, b.z);
     if (!Number.isFinite(x + y + k)) return;
     const r = Math.min(30, Math.max(2.2, k * 0.16 / PIXEL));   // radio en píxeles gordos (más grande que el real, estilo arcade)
     const cx = Math.round(x / PIXEL), cy = Math.round(y / PIXEL - r);
@@ -874,6 +1050,51 @@ export class Renderer {
   // Cuanto más cerca está el jugador de entrar en pantalla, más se separa el triángulo del borde
   // (hacia dentro) y algo más grande se hace. Cuando el jugador empieza a asomar, el triángulo
   // se desliza hacia él y se desvanece hasta fundirse con el sprite.
+  // ---------- Ayudas de desarrollo ----------
+
+  // Zonas de responsabilidad: cada jugador de campo cubre un bloque de casillas, pintado en el color
+  // de su equipo y semitransparente (donde se solapan, se ve más intenso). Las casillas con más de
+  // dos jugadores llevan borde rojo. Un punto marca el sitio de cada uno en la formación.
+  zoneOverlay(match, humans) {
+    const mine = humans.find(h => h.player)?.player.team || match.home;
+    const team = this.devZones === 'rival' ? mine.opponent : mine;
+    if (!team) return;
+    const c = this.ctx, near = this.nearY - 0.05;
+    const areas = teamAreas(team, match);
+    const rect = (r, fill) => {
+      const y0 = Math.min(r.y0, near), y1 = Math.min(r.y1, near);
+      if (y1 <= y0) return false;
+      this.poly([[r.x0, y0], [r.x1, y0], [r.x1, y1], [r.x0, y1]], fill);
+      return true;
+    };
+    c.save();
+    c.globalAlpha = 0.2;
+    for (const a of areas) rect(cellRect(a.c0, a.r0, a.c1, a.r1), team.color.shirt);
+    // Rejilla y casillas con demasiados jugadores.
+    c.globalAlpha = 1;
+    c.lineWidth = Math.max(1, this.px * 0.5);
+    const n = coverage(areas);
+    for (let r = 0; r < ZONES.rows; r++) for (let col = 0; col < ZONES.cols; col++) {
+      if (!rect(cellRect(col, r, col, r))) continue;
+      c.strokeStyle = n[r][col] > 2 ? 'rgba(255,60,60,0.9)' : 'rgba(255,255,255,0.35)';
+      c.stroke();
+    }
+    // Sitio de cada jugador en la formación.
+    for (const a of areas) {
+      if (a.home.y > near) continue;
+      const [sx, sy, k] = this.P(a.home.x, a.home.y);
+      // Con el número del jugador que ocupa ese sitio (el dorsal).
+      const s = Math.max(5, k * 0.5);
+      c.fillStyle = team.color.shirt; c.strokeStyle = '#fff';
+      c.fillRect(sx - s / 2, sy - s / 2, s, s); c.strokeRect(sx - s / 2, sy - s / 2, s, s);
+      c.fillStyle = '#fff';
+      c.font = `${Math.max(5, Math.round(s * 0.6))}px 'Pixel Code', monospace`;
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(String(a.player.number), sx, sy + 0.5);
+    }
+    c.restore();
+  }
+
   edgeDots(match) {
     const c = this.ctx;
     const APPROACH = 25;                          // metros fuera de pantalla a los que el triángulo empieza a acercarse
@@ -882,6 +1103,7 @@ export class Renderer {
     const GROW = 0.7;                             // curva: < 1 hace crecer antes a las de distancia media
     const dots = [];
     for (const p of match.players) {
+      if (p.hidden || this.inShow) continue;            // en la escena del túnel, sin flechas
       const [sx, sy, k] = this.P(p.x, Math.min(p.y, this.nearY), PLAYER.height / 2);
       const hw = 0.5 * k, hh = 0.5 * PLAYER.height * k;   // medio ancho y medio alto del sprite
       // Px que le faltan al sprite para empezar a asomar por cada borde (negativo: ya asoma),
@@ -1035,10 +1257,12 @@ export class Renderer {
       const fit = px => Math.min(px, Math.floor(this.w * 0.92 / pixelTextWidth(match.message)));
       const px = fit(goal ? PIXEL * 6 : PIXEL * 3);
       drawPixelText(c, match.message, this.w / 2, this.h * 0.3, px, goal ? '#ffd23f' : '#f4f4ec');
-      if (match.state === 'end') {
-        const t = 'Pulsa Esc o toca para volver al menú';
-        drawPixelText(c, t, this.w / 2, this.h * 0.3 + 9 * px, Math.min(PIXEL * 1.5, Math.floor(this.w * 0.92 / pixelTextWidth(t, 'pixel'))), '#f4f4ec', true, 'pixel');
-      }
+    }
+    // Escena del túnel: se puede saltar.
+    if (match.tunnelShow && !match.tunnelShow.done && match.tunnelShow.skipT == null && match.humans.length) {
+      const t = 'Pulsa espacio o toca para saltar';
+      const px = Math.min(PIXEL * 1.5, Math.floor(this.w * 0.92 / pixelTextWidth(t, 'pixel')));
+      drawPixelText(c, t, this.w / 2, this.h - 12 * px, px, 'rgba(244,244,236,0.8)', true, 'pixel');
     }
   }
 
@@ -1077,6 +1301,25 @@ function triangleDown(c, x, y, s, color) {
 
 // Ajusta una coordenada de pantalla a la rejilla de píxeles gordos.
 const snap = v => Math.round(v / PIXEL) * PIXEL;
+// Copia oscurecida de un dibujo (luz 0..1), en 12 escalones para poder guardarlas.
+const shadeCache = new WeakMap();
+function shaded(src, light) {
+  const step = Math.max(0, Math.min(12, Math.round(light * 12)));
+  let m = shadeCache.get(src);
+  if (!m) shadeCache.set(src, m = new Map());
+  let cv = m.get(step);
+  if (!cv) {
+    cv = document.createElement('canvas'); cv.width = src.width; cv.height = src.height;
+    const g = cv.getContext('2d');
+    g.drawImage(src, 0, 0);
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = `rgba(6,7,9,${1 - step / 12})`;      // negro algo azulado, como la sombra del pasillo
+    g.fillRect(0, 0, cv.width, cv.height);
+    m.set(step, cv);
+  }
+  return cv;
+}
+const easeInOut = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 
 // Panel con las esquinas recortadas un píxel gordo (el «redondeado» del pixel art).
 function pixelPanel(c, x, y, w, h, color) {

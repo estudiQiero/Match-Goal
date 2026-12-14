@@ -71,10 +71,12 @@ check(!throwIn.called, 'tras un saque de banda: no hay fuera de juego');
     away: { name: 'B', color: COLORS[1], cpu: true, skill: 1 } });
   let ok = true, offs = 0, stuck = 0, outT = 0;
   while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
     const wasOff = m.out?.kind === 'freekick';
     m.update(1 / 60);
     if (!wasOff && m.out?.kind === 'freekick') offs++;
-    for (const l of m.linesmen) if ((l.half ? l.x < L / 2 - 0.5 : l.x > L / 2 + 0.5) || (l.side < 0 ? l.y > 0 : l.y < PITCH.width)) ok = false;
+    // (salvo cuando van o vienen del vestuario por el túnel)
+    if (!m.tunnelShow && m.state !== 'interval') for (const l of m.linesmen) if ((l.half ? l.x < L / 2 - 0.5 : l.x > L / 2 + 0.5) || (l.side < 0 ? l.y > 0 : l.y < PITCH.width)) ok = false;
     if (m.state === 'out') { outT += 1 / 60; if (outT > 40) { stuck++; break; } } else outT = 0;
   }
   check(ok, 'los linieres no salen de su banda ni pasan de su medio campo');

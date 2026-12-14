@@ -12,6 +12,7 @@ for (let g = 0; g < 4; g++) {
     dists.push(Math.hypot(p.x - p.team.oppGoalX, p.y - PITCH.width / 2).toFixed(0) + (p.isGK?'':'')); } };
   let prevOwner = null, prevState = m.state;
   while (m.state !== 'end') {
+    if (m.state === 'interval') m.startSecondHalf();   // descanso: salen del vestuario
     m.update(1 / 120);
     if (pending) {
       let r = null;

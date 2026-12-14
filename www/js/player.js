@@ -110,7 +110,9 @@ export class Player {
       const tvx = this.mx * max, tvy = this.my * max;
       const dvx = tvx - this.vx, dvy = tvy - this.vy;
       const dv = Math.hypot(dvx, dvy);
-      const step = PLAYER.accel * FATIGUE.accel[lv] * (this.burstT > 0 ? 1.5 : 1) * dt;
+      // Al soltar la dirección (o cambiarla del todo) frena más fuerte de lo que acelera: no patina.
+      const braking = tvx * this.vx + tvy * this.vy <= 0;
+      const step = PLAYER.accel * FATIGUE.accel[lv] * (this.burstT > 0 ? 1.5 : 1) * (braking ? PLAYER.brake : 1) * dt;
       if (dv <= step) { this.vx = tvx; this.vy = tvy; }
       else { this.vx += (dvx / dv) * step; this.vy += (dvy / dv) * step; }
       const s = Math.hypot(this.mx, this.my);
