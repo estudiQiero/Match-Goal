@@ -76,11 +76,19 @@ export class Team {
     // Con el balón el equipo se estira (más distancia entre líneas); sin él, se junta algo, sin apelotonarse.
     const len = inPossession ? 0.62 : 0.47;
     let d = 0.5 + (s.d - 0.45) * len + (pb - 0.5) * shift + push + (inPossession ? 0.05 : -0.03);
-    // Atacando, la defensa se queda en su campo.
-    if (inPossession && p.role === 'DF') d = Math.min(d, 0.47 + push);
-    // Defendiendo, la defensa se queda por detrás del balón y el medio campo, como mucho, a su altura…
-    if (!inPossession && p.role === 'DF') d = Math.min(d, pbReal - 0.03);
-    if (!inPossession && p.role === 'MF') d = Math.min(d, pbReal + 0.04);
+    // Atacando, la defensa se queda en su campo (sin pasar de unos 42 m de su portería).
+    if (inPossession && p.role === 'DF') d = Math.min(d, 0.40 + push);
+    if (!inPossession) {
+      // Defendiendo, la línea de defensa va según el balón: en el borde del área si el balón está en
+      // nuestro tercio (~17 m), a ~26 m con el balón en el centro y a ~35 m en campo rival. La
+      // mentalidad la sube o la baja unos 5 m. Si el que lleva el balón está libre (nadie le aprieta),
+      // la línea recula un poco más: que no haya espacio a la espalda para un pase en profundidad.
+      const line = this.defLine(pb, ball);
+      if (p.role === 'DF') d = Math.min(line + (s.d - 0.18) * 0.5, pbReal - 0.03);
+      // El medio campo, junto a la defensa (bloque compacto: unos 13 m entre líneas) y, como mucho,
+      // a la altura del balón.
+      if (p.role === 'MF') d = Math.min(d, line + 0.13 + (s.d - 0.46) * 0.6, pbReal + 0.04);
+    }
     // …y los delanteros esperan cerca del medio campo para salir a la contra.
     if (!inPossession && p.role === 'FW') d = Math.max(d, 0.4 + push * 0.5);
     d = clamp(d, 0.05, 0.93);
@@ -89,6 +97,17 @@ export class Team {
     let y = this.yFromWidth(clamp(0.5 + (s.w - 0.5) * spread, 0.05, 0.95));
     y += (zone.y - y) * (inPossession ? 0.08 : 0.18);
     return { x: this.xFromProgress(d), y: clamp(y, F.y0 + 2, F.y1 - 2) };
+  }
+
+  // Altura de la línea de defensa sin el balón (progreso desde nuestra portería).
+  defLine(pb, ball) {
+    let line = 0.10 + pb * 0.26 + this.tactic.push * 0.6;
+    const o = ball.owner;
+    if (o && o.team !== this && this.progress(o.x) < 0.6) {
+      const near = this.nearestTo(o.x, o.y);
+      if (!near || dist(near.x, near.y, o.x, o.y) > 4) line -= 0.04;
+    }
+    return clamp(line, 0.1, 0.4);
   }
 
   nearestTo(x, y, filter = () => true) {
@@ -123,8 +142,9 @@ export class Team {
     // Un jugador cansado deja la presión a un compañero más fresco que esté casi igual de cerca
     // (cuenta como si estuviera hasta TIRED_PENALTY metros más lejos). Tú cuentas tal cual.
     const cost = p => dist(p.x, p.y, pred.x, pred.y) + (p.human ? 0 : (1 - (p.stamina ?? 1)) * TIRED_PENALTY);
+    // (Quien acaba de sacar no va a por el balón hasta que lo toque otro: sería doble toque.)
     const byDist = this.players
-      .filter(p => !p.isGK && p.state === 'normal')
+      .filter(p => !p.isGK && p.state === 'normal' && !(p === match.twoTouch && !p.human))
       .sort((a, b) => cost(a) - cost(b));
     const aiByDist = byDist.filter(p => !p.human);
     const chasers = new Set();
@@ -247,7 +267,9 @@ export class Team {
         }
         p.moveTo(target.x, target.y, 1, 0.1);
         // La IA entra al balón si lo tiene cerca (con más decisión cerca de su portería).
-        if (owner && !owner.mustPass && !cover && dist(p.x, p.y, ball.x, ball.y) < 2.2 && Math.random() < dt * (danger ? 1.8 : 0.8) * p.skill) {
+        // Por la espalda casi nunca (sería falta), salvo a la desesperada cerca de su portería.
+        if (owner && !owner.mustPass && !cover && dist(p.x, p.y, ball.x, ball.y) < 2.2 && Math.random() < dt * (danger ? 1.8 : 0.8) * p.skill &&
+            (!match.fromBehind(p, owner) || Math.random() < (danger ? 0.15 : 0.05))) {
           p.faceTo(ball.x, ball.y);
           p.slide();
         }
@@ -285,6 +307,11 @@ export class Team {
         const side = Math.min(2.8, gl * 0.5);
         const tx = mk.x + (gx - mk.x) / gl * side, ty = mk.y + (CY - mk.y) / gl * side;
         home.x += (tx - home.x) * 0.7; home.y += (ty - home.y) * 0.7;
+        // Un defensa no rompe la línea por seguir a su hombre: como mucho, 3 m por delante de ella.
+        if (p.role === 'DF') {
+          const line = this.progress(this.homePos(p, ball, false).x) + 3 / F.length;
+          if (this.progress(home.x) > line) home.x = this.xFromProgress(line);
+        }
       }
       // Fuera de juego: en campo rival no se adelanta más allá del penúltimo defensor (o del balón).
       if (p.role !== 'GK' && this.progress(home.x) > 0.5 && this.progress(home.x) > offLine - 1 / F.length) {
@@ -299,6 +326,8 @@ export class Team {
       // ya en su campo, anda o trota según dónde esté la jugada.
       const prog = this.progress(p.x);
       if (!inPossession && prog > 0.5 && prog > this.progress(ball.x)) { urgency = 0.95; p.resting = false; }
+      // Un defensa por delante de su sitio, sin el balón: se repliega corriendo (no andando).
+      else if (!inPossession && p.role === 'DF' && prog > this.progress(home.x) + 3 / F.length) { urgency = 0.9; p.resting = false; }
       // Muy cansado (naranja-rojo), para colocarse va andando, salvo ese repliegue: así no se agota.
       else if (p.fatigueLevel >= 3) urgency = Math.min(urgency, 0.3);
       // Lejos de la jugada se conforma con estar cerca de su sitio: si se ha parado,
@@ -338,10 +367,24 @@ export class Team {
     const pressure = nearOpp ? dist(nearOpp.x, nearOpp.y, p.x, p.y) : 99;
 
     // El balón va a toques: si se le ha ido un poco, primero lo alcanza (sin decidir nada aún).
+    // Y si lo tiene a la espalda o a un lado fuera del pie, se da la vuelta y va a por él hasta
+    // tenerlo bajo control (sin esto, arrancaba hacia delante, el balón se le quedaba atrás, volvía
+    // a por él... y daba vueltas buscándolo).
     const dBall = dist(p.x, p.y, ball.x, ball.y);
-    if (!p.mustPass && dBall > PLAYER.kickReach) {
+    const bdx = (ball.x - p.x) / (dBall || 1), bdy = (ball.y - p.y) / (dBall || 1);
+    const behind = bdx * p.fx + bdy * p.fy < 0.3;
+    // (Una vez que se gira a por él, sigue hasta tenerlo en su radio de control, donde ya se lo
+    // coloca delante; si lo dejase antes, a menos de un metro pero sin control, se giraba hacia la
+    // portería, el balón volvía a quedarle detrás... y se quedaba girando sin parar.)
+    if (dBall < PLAYER.controlDist * 0.75 || (!behind && dBall < PLAYER.controlDist * 0.9)) p.fetching = false;
+    else if (behind && dBall > PLAYER.controlDist * 0.9) p.fetching = true;
+    if (!p.mustPass && (p.fetching || dBall > PLAYER.kickReach)) {
+      // Sin frenar al acercarse (moveTo frena): así no pierde ritmo toque a toque hasta pararse.
       const t = Math.min(0.4, dBall / 8);
-      p.moveTo(ball.x + ball.vx * t, ball.y + ball.vy * t, 1, 0.05);
+      const tx = ball.x + ball.vx * t - p.x, ty = ball.y + ball.vy * t - p.y, l = Math.hypot(tx, ty) || 1;
+      const k = (p.ctrlT > 0 ? 0.75 : 1);
+      p.mx = tx / l * k; p.my = ty / l * k;
+      p.ctrlT = Math.max(0, (p.ctrlT || 0) - dt);
       return;
     }
 
@@ -349,6 +392,8 @@ export class Team {
       p.thinkT = 0.22 + (1 - p.skill) * 0.4 + Math.random() * 0.15;
 
       if (p.mustPass && match.restartWait > 0) return;
+      // Penalti: chuta.
+      if (p.mustPass && match.restartKind === 'penalty') return this.shoot(match, p);
 
       // Decide con criterio, por este orden:
       //  1. Tiro: a distancia, con ángulo y sin un rival tapando la línea.
@@ -387,24 +432,67 @@ export class Team {
       }
     }
 
-    // Conducción: hacia la portería esquivando rivales.
-    let dx = gx - p.x, dy = CY - p.y;
-    const d = Math.hypot(dx, dy) || 1;
-    dx /= d; dy /= d;
-    for (const o of opp.players) {
-      const ox = o.x - p.x, oy = o.y - p.y;
-      const od = Math.hypot(ox, oy);
-      if (od < 6 && od > 0.01 && ox * dx + oy * dy > -1) {
-        const w = (6 - od) / 6 * 1.4;
-        dx -= (ox / od) * w; dy -= (oy / od) * w;
+    // Conducción: nunca se queda clavado. Elige el camino con más espacio (mejor si avanza) y,
+    // con un rival encima cortándole el paso, le encara y le regatea por un lado.
+    this.carry(p, dt, pressure, nearOpp);
+  }
+
+  // Lleva el balón. Recién recibido (mientras mira y piensa) va sin prisa; con espacio, a buen ritmo;
+  // con un rival delante a menos de ~3 m, regate: se compromete a un lado y arranca.
+  carry(p, dt, pressure, rival) {
+    const gx = this.oppGoalX;
+    // Lejos de la portería prefiere avanzar por su carril (no se mete en diagonal hacia el centro).
+    const far = Math.abs(gx - p.x) > 35;
+    const ga = Math.atan2((CY - p.y) * (far ? 0.5 : 1), gx - p.x);
+    p.ctrlT = Math.max(0, (p.ctrlT || 0) - dt);
+    p.regateT = Math.max(0, (p.regateT || 0) - dt);
+
+    // Regate en curso: sigue por el lado elegido hasta superar al rival.
+    if (p.regateT > 0) {
+      p.mx = Math.cos(p.carryA); p.my = Math.sin(p.carryA);
+      return;
+    }
+
+    const a = this.carryDir(p, ga);
+    // Rival delante y cerca: encara y regatea (sale con un acelerón hacia el lado con más hueco).
+    if (rival && pressure < 3) {
+      const rx = rival.x - p.x, ry = rival.y - p.y;
+      const inFront = (rx * Math.cos(ga) + ry * Math.sin(ga)) / (pressure || 1) > 0.3;
+      if (inFront && p.ctrlT <= 0 && Math.random() < dt * 2.5 * (0.6 + p.skill * 0.4)) {
+        const side = Math.sin(a - ga) >= 0 ? 1 : -1;
+        p.carryA = ga + side * (0.9 + Math.random() * 0.4);
+        p.regateT = 0.55 + Math.random() * 0.2;
+        p.burst();
+        p.mx = Math.cos(p.carryA); p.my = Math.sin(p.carryA);
+        return;
       }
     }
-    // Lejos de la portería, prefiere avanzar por su carril.
-    if (dGoal > 35) dy *= 0.5;
-    if (p.y < F.y0 + 3) dy = Math.abs(dy) + 0.5;
-    if (p.y > F.y1 - 3) dy = -Math.abs(dy) - 0.5;
-    const l = Math.hypot(dx, dy) || 1;
-    p.mx = dx / l; p.my = dy / l;
+    p.carryA = a;
+    // Sin prisa mientras controla y piensa (si nadie le aprieta); si no, a su ritmo de conducción.
+    const pace = p.ctrlT > 0 && pressure > 4 ? 0.7 : 1;
+    p.mx = Math.cos(a) * pace; p.my = Math.sin(a) * pace;
+  }
+
+  // Dirección para conducir: prueba varios ángulos alrededor de la portería rival y puntúa cada uno
+  // por el espacio libre que hay (a 2,5 y 5,5 m), lo que avanza y lo poco que cambia de rumbo.
+  carryDir(p, ga) {
+    const opp = this.opponent.players;
+    const cur = p.carryA ?? ga;
+    let best = ga, bestS = -1e9;
+    for (const off of [0, 0.45, -0.45, 0.9, -0.9, 1.4, -1.4, 2.1, -2.1, Math.PI]) {
+      const a = ga + off, cx = Math.cos(a), cy = Math.sin(a);
+      let room = 99;
+      for (const o of opp) {
+        if (o.state !== 'normal' && o.state !== 'jump') continue;
+        for (const k of [2.5, 5.5]) room = Math.min(room, dist(o.x, o.y, p.x + cx * k, p.y + cy * k) * (k < 3 ? 1 : 1.3));
+      }
+      const ex = p.x + cx * 6, ey = p.y + cy * 6;
+      const out = (ey < F.y0 + 2 || ey > F.y1 - 2 ? 5 : 0) + (ex < F.x0 + 1 || ex > F.x1 - 1 ? 5 : 0);
+      const turn = Math.abs(Math.atan2(Math.sin(a - cur), Math.cos(a - cur)));
+      const score = Math.min(room, 7) + Math.cos(off) * 2.5 - out - turn * 0.9;
+      if (score > bestS) { bestS = score; best = a; }
+    }
+    return best;
   }
 
   shoot(match, p) {

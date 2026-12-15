@@ -250,9 +250,10 @@ export class Renderer {
     const shadows = [];
     const people = [...match.players, ref, ...(match.linesmen || [])].filter(p => !p.hidden);
     for (const p of people) if (p.y < near && !this.tunnelDrop(p.x, p.y)) shadows.push([p.x, p.y, 0.42 * (1 - (p.z || 0) * 0.2), 0.30 - (p.z || 0) * 0.08]);
-    // La del balón se hace más pequeña y tenue cuanto más alto va (a 4–5 m, menos de la mitad).
+    // La del balón se hace algo más pequeña y clara cuanto más alto va, pero siempre se ve (es lo
+    // que dice por dónde va un balón por el aire): nunca menos de un par de píxeles ni casi blanca.
     const carrier = match.tunnelShow?.carrier;        // el árbitro con el balón en la mano
-    if (b.y < near && !carrier) shadows.push([b.x, b.y, 0.22 * Math.max(0.45, 1 - b.z * 0.12), Math.max(0.1, 0.30 - b.z * 0.04)]);
+    if (b.y < near && !carrier) shadows.push([b.x, b.y, 0.22 * Math.max(0.6, 1 - b.z * 0.08), Math.max(0.26, 0.34 - b.z * 0.02), true]);
     this.wearMap = match.wear;
     this.tunnel = match.tunnelShow || { slide: 0, doors: 0 };
     this.inShow = !!match.tunnelShow;
@@ -421,10 +422,11 @@ export class Renderer {
   // Sombra en píxeles: elipse con tres escalones de intensidad, más oscura bajo los pies.
   pixelShadows(img, shadows) {
     const d = img.data, w = img.width, h = img.height;
-    for (const [x, y, r, alpha] of shadows) {
+    for (const [x, y, r, alpha, keep] of shadows) {
       const [sx, sy, k] = this.P(x, y);
-      const rx = r * k / PIXEL;
-      const ry = Math.max(0.8, Math.abs(this.P(x, y + r)[1] - this.P(x, y - r)[1]) / 2 / PIXEL);
+      // keep (la del balón): un tamaño mínimo en píxeles y oscura por igual, para que no se pierda.
+      const rx = Math.max(keep ? 1.6 : 0, r * k / PIXEL);
+      const ry = Math.max(keep ? 1.1 : 0.8, Math.abs(this.P(x, y + r)[1] - this.P(x, y - r)[1]) / 2 / PIXEL);
       const cx = sx / PIXEL, cy = sy / PIXEL;
       for (let py = Math.floor(cy - ry); py <= Math.ceil(cy + ry); py++) {
         if (py < 0 || py >= h) continue;
@@ -432,7 +434,7 @@ export class Renderer {
           if (px < 0 || px >= w) continue;
           const e = ((px + 0.5 - cx) / rx) ** 2 + ((py + 0.5 - cy) / ry) ** 2;
           if (e > 1) continue;
-          const a = alpha * (e < 0.3 ? 1 : e < 0.65 ? 0.62 : 0.3), i = (py * w + px) * 4, f = 1 - a;
+          const a = alpha * (e < 0.3 ? 1 : e < 0.65 ? (keep ? 0.85 : 0.62) : keep ? 0.55 : 0.3), i = (py * w + px) * 4, f = 1 - a;
           d[i] *= f; d[i + 1] *= f; d[i + 2] *= f;
         }
       }
@@ -816,14 +818,18 @@ export class Renderer {
     }
     const spr = playerSprite(p.kit || kitFor(p.team, p.isGK), anim, dir, frame, p.number);
 
-    c.save();
     // Pies en el punto del suelo, ajustados a píxel entero para que el pixel art no se emborrone.
     // Saltando, el dibujo sube (a la escala de los sprites) y la sombra se queda en el suelo.
     const drop = this.tunnelDrop(p.x, p.y);
     const lift = Math.round(((p.z || 0) + drop) * this.s0 / PIXEL) * PIXEL;
     // En la rampa del vestuario le llega menos luz; pasada la puerta se funde con la oscuridad.
     const light = this.tunnelLight(p.x, p.y);
-    c.translate(Math.round(x), Math.round(y) - bob * PIXEL - lift);
+    const bx = Math.round(x), by = Math.round(y) - bob * PIXEL - lift;
+    // Linier: la bandera en la mano derecha (por detrás del cuerpo si esa mano queda detrás).
+    const flag = p.isLinesman ? flagPose(p, spr, mirror) : null;
+    if (flag?.behind) drawFlag(c, bx, by, flag, light);
+    c.save();
+    c.translate(bx, by);
     if (falling) { /* dibujo propio */ }
     else if (p.state === 'slide') c.rotate(-face * 1.2);
     else if (p.state === 'fallen') c.rotate(face * 1.45);
@@ -837,9 +843,11 @@ export class Renderer {
     if (mirror) c.scale(-1, 1);
     c.imageSmoothingEnabled = false;
     // Todos los jugadores con el mismo tamaño de píxel, estén cerca o lejos.
-    const img = light < 1 ? shaded(spr.canvas, light) : spr.canvas;
+    const base = flag?.img || spr.canvas;
+    const img = light < 1 ? shaded(base, light) : base;
     if (light > 0) c.drawImage(img, -spr.ax * PIXEL, -spr.ay * PIXEL, spr.canvas.width * PIXEL, spr.canvas.height * PIXEL);
     c.restore();
+    if (flag && !flag.behind) drawFlag(c, bx, by, flag, light);
 
     // Tarjeta (amarilla o roja) encima de la cabeza del jugador amonestado durante unos segundos.
     if (p.cardT > 0) {
@@ -849,19 +857,6 @@ export class Renderer {
       c.fillRect(cx - PIXEL, cy - PIXEL, cw + 2 * PIXEL, ch + 2 * PIXEL);
       c.fillStyle = p.card === 'red' ? '#e8332a' : '#ffd23f';
       c.fillRect(cx, cy, cw, ch);
-    }
-
-    // Linier con el banderín en alto (fuera de juego): un mástil y una bandera de cuadros, por
-    // encima de la cabeza, hacia el lado del campo.
-    if (p.flagT > 0) {
-      const fx0 = snap(x + (x < this.w / 2 ? 7 : -7) * PIXEL), top = snap(y - lift - (SPRITE_H + 2) * PIXEL);
-      c.fillStyle = '#d9d9d9';
-      c.fillRect(fx0, top, PIXEL, 16 * PIXEL);
-      const dir = x < this.w / 2 ? 1 : -1;
-      for (let j = 0; j < 6; j++) for (let i = 0; i < 8; i++) {
-        c.fillStyle = (i >> 1) + (j >> 1) & 1 ? '#ffd23f' : '#e8432e';
-        c.fillRect(fx0 + dir * (i + 1) * PIXEL, top + j * PIXEL, PIXEL, PIXEL);
-      }
     }
 
     // Cansancio: tres puntos encima de la cabeza (el jugador que manejas lo lleva en el aro del suelo).
@@ -1122,33 +1117,58 @@ export class Renderer {
     }
     dots.sort((a, z) => a.t - z.t);               // los cercanos (grandes) encima
     const hud = this.hudBox;
-    for (const { p, side, sx, sy, t, fade } of dots) {
-      const g = Math.pow(t, GROW);
-      const n = Math.round(MIN_N + (MAX_N - MIN_N) * g);
-      const size = n * PIXEL, r = size / 2;
+    // 1) Tamaño y sitio de cada flecha junto a su borde.
+    for (const d of dots) {
+      const g = Math.pow(d.t, GROW);
+      d.n = Math.round(MIN_N + (MAX_N - MIN_N) * g);
+      d.r = d.n * PIXEL / 2;
       const inset = EDGE + (INSET - EDGE) * g;
-      const clampX = v => Math.max(EDGE + r, Math.min(this.w - EDGE - r, v));
-      const clampY = v => Math.max(EDGE + r, Math.min(this.h - EDGE - r, v));
-      // Centro junto al borde.
-      let ex, ey;
-      if (side === 'L') { ex = inset + r; ey = clampY(sy); }
-      else if (side === 'R') { ex = this.w - inset - r; ey = clampY(sy); }
-      else if (side === 'B') { ex = clampX(sx); ey = this.h - inset - r; }
-      else {
-        ex = clampX(sx);
-        // Arriba, si cae bajo el marcador, se coloca por debajo de él.
-        const top = hud && ex + r > hud.x0 && ex - r < hud.x1 ? hud.bottom : 0;
-        ey = top + inset + r;
+      if (d.side === 'L') { d.ex = inset + d.r; d.ey = d.sy; }
+      else if (d.side === 'R') { d.ex = this.w - inset - d.r; d.ey = d.sy; }
+      else if (d.side === 'B') { d.ex = d.sx; d.ey = this.h - inset - d.r; }
+      else { d.ex = d.sx; d.ey = inset + d.r; }
+    }
+    // 2) Si dos flechas del mismo borde se pisan, se separan a lo largo del borde
+    //    (con un hueco de un píxel gordo entre sus contornos), para que se vea cada una.
+    const SEP = 3 * PIXEL;                        // contorno de las dos + hueco
+    const clampAlong = d => {
+      const vertical = d.side === 'L' || d.side === 'R';
+      const lim = (vertical ? this.h : this.w) - EDGE - d.r;
+      if (vertical) d.ey = Math.max(EDGE + d.r, Math.min(lim, d.ey));
+      else d.ex = Math.max(EDGE + d.r, Math.min(lim, d.ex));
+    };
+    for (const d of dots) clampAlong(d);
+    for (let it = 0; it < 6; it++) {
+      let moved = false;
+      for (let i = 0; i < dots.length; i++) for (let j = i + 1; j < dots.length; j++) {
+        const a = dots[i], z = dots[j];
+        if (a.side !== z.side) continue;
+        const need = a.r + z.r + SEP;
+        if (Math.abs(a.ex - z.ex) >= need || Math.abs(a.ey - z.ey) >= need) continue;
+        const vertical = a.side === 'L' || a.side === 'R';
+        const ka = vertical ? 'ey' : 'ex';
+        const gap = need - Math.abs(a[ka] - z[ka]);
+        const dir = a[ka] < z[ka] || (a[ka] === z[ka] && i < j) ? -1 : 1;
+        a[ka] += dir * gap / 2; z[ka] -= dir * gap / 2;
+        clampAlong(a); clampAlong(z);
+        moved = true;
       }
+      if (!moved) break;
+    }
+    // Arriba, la que cae bajo el marcador se coloca por debajo de él.
+    for (const d of dots) if (d.side === 'T' && hud && d.ex + d.r > hud.x0 && d.ex - d.r < hud.x1) d.ey += hud.bottom;
+    // 3) Dibujo: contorno del color de la camiseta más claro, para que resalte del césped.
+    for (const { p, sx, sy, fade, n, r, ex, ey } of dots) {
       // Al asomar, se desliza hacia el jugador.
       const x = snap(ex + (sx - ex) * fade - r);
       const y = snap(ey + (sy - ey) * fade - r);
       c.globalAlpha = 1 - fade;
       // Dirección en pantalla hacia la que mira (la profundidad se ve acortada por la inclinación).
       const dx = p.fx, dy = p.fy * this.st;
-      // Sin marco: solo el color de la camiseta (y, si es el jugador que manejas, su aro de color).
-      if (p.human) pixelTriangle(c, x, y, n, dx, dy, HUMAN_COLORS[p.human.id] || '#ffd23f', 1);
-      pixelTriangle(c, x, y, n, dx, dy, p.team.color.shirt, 0);
+      const shirt = p.team.color.shirt;
+      if (p.human) pixelTriangle(c, x, y, n, dx, dy, HUMAN_COLORS[p.human.id] || '#ffd23f', 2, true);
+      pixelTriangle(c, x, y, n, dx, dy, lighten(shirt, 0.5), 1, true);
+      pixelTriangle(c, x, y, n, dx, dy, shirt, 0);
     }
     c.globalAlpha = 1;
   }
@@ -1301,6 +1321,82 @@ function triangleDown(c, x, y, s, color) {
 
 // Ajusta una coordenada de pantalla a la rejilla de píxeles gordos.
 const snap = v => Math.round(v / PIXEL) * PIXEL;
+
+// ---------- Bandera del linier ----------
+// La lleva siempre en la mano derecha: bajada, junto a la pierna; levantada (fuera de juego, falta o
+// balón fuera por la banda), con el brazo estirado por encima de la cabeza. En pantalla, la mano
+// derecha queda a la izquierda si mira a la cámara y a la derecha si está de espaldas; de perfil,
+// delante o detrás del cuerpo.
+const FLAG_A = '#ffd23f', FLAG_B = '#e8432e', FLAG_POLE = '#d9d9d9', CUFF = '#f2f2f2';
+const armless = new WeakMap();      // sprite → { [lado]: copia sin el brazo derecho colgando, skin }
+
+function flagPose(p, spr, mirror) {
+  const W = spr.canvas.width, up = p.flagT > 0;
+  const rx = -p.fy, ry = p.fx;                    // hacia dónde queda su mano derecha (x pantalla, hacia la cámara)
+  const front = Math.abs(rx) >= 0.5 && W >= 18;   // de frente o de espaldas: la mano a un lado
+  const side = front ? Math.sign(rx) : 0;
+  // Columna (en píxeles de dibujo, desde el centro) donde empieza el brazo de 3 de ancho.
+  // De perfil, el brazo levantado va justo por detrás de la cabeza (si no, le tapa la cara).
+  const fs = Math.sign(p.fx || 1);
+  const armX = front ? (side < 0 ? -spr.ax : W - spr.ax - 3) : up ? (fs > 0 ? -7 : 4) : -1 + fs;
+  let cache = armless.get(spr.canvas);
+  if (!cache) cache = { skin: skinOf(spr.canvas) }, armless.set(spr.canvas, cache);
+  let img = null;
+  if (up && front) {
+    // Sin el antebrazo que cuelga (filas 26–37 del dibujo): ahora está levantado.
+    const key = side * (mirror ? -1 : 1);
+    img = cache[key];
+    if (!img) {
+      img = document.createElement('canvas');
+      img.width = W; img.height = spr.canvas.height;
+      const g = img.getContext('2d');
+      g.drawImage(spr.canvas, 0, 0);
+      const x0 = key < 0 ? 0 : W - 4;
+      g.clearRect(x0, 26, 4, 12);
+      cache[key] = img;
+    }
+  }
+  return { up, side, armX, out: side || -Math.sign(p.fx || 1), behind: !front && ry < 0, img, skin: cache.skin };
+}
+
+// Color de piel del dibujo: el tono claro y cálido más repetido (cara, brazos).
+function skinOf(cv) {
+  const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data, n = new Map();
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    if (d[i + 3] && r > 180 && g > 130 && b > 90 && r > g && g > b) { const k = `rgb(${r},${g},${b})`; n.set(k, (n.get(k) || 0) + 1); }
+  }
+  let best = '#e8b796', bn = 0;
+  for (const [k, v] of n) if (v > bn) { best = k; bn = v; }
+  return best;
+}
+
+function drawFlag(c, bx, by, f, light) {
+  if (light <= 0) return;
+  const P = PIXEL, px = (dx, dy, w, h, col) => { c.fillStyle = col; c.fillRect(bx + dx * P, by + dy * P, w * P, h * P); };
+  const a = f.armX, mid = a + 1;
+  // Tela de cuadros: w × h píxeles, desde la columna x0 hacia fuera (dir), con cuadros de 2.
+  const cloth = (x0, dir, top, w, h) => {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) px(x0 + dir * i, top + j, 1, 1, ((i >> 1) + (j >> 1)) & 1 ? FLAG_A : FLAG_B);
+  };
+  c.save();
+  if (light < 1) c.globalAlpha = light;
+  if (f.up) {
+    // Brazo estirado hacia arriba: manga, puño blanco, brazo y mano; encima, el palo y la tela.
+    px(a, -37, 3, 3, '#161616');
+    px(a, -38, 3, 1, CUFF);
+    px(a, -50, 3, 12, f.skin);
+    px(mid, -66, 1, 16, FLAG_POLE);
+    px(a, -52, 3, 3, f.skin);
+    cloth(mid + f.out, f.out, -66, 8, 6);
+  } else {
+    // Bajada, junto a la pierna: el palo hacia abajo y la tela recogida junto a la mano.
+    px(mid, -21, 1, 15, FLAG_POLE);
+    px(a, -21, 3, 2, f.skin);
+    cloth(mid + f.out, f.out, -18, 3, 5);
+  }
+  c.restore();
+}
 // Copia oscurecida de un dibujo (luz 0..1), en 12 escalones para poder guardarlas.
 const shadeCache = new WeakMap();
 function shaded(src, light) {
@@ -1342,7 +1438,8 @@ function pixelEllipseRing(c, cx, cy, rx, ry, color) {
 
 // Triángulo de píxeles gordos dentro de un cuadrado de n píxeles de dibujo con esquina en (x, y),
 // con la punta hacia (dx, dy). grow > 0 lo engorda esos píxeles (para contornos).
-function pixelTriangle(c, x, y, n, dx, dy, color, grow) {
+// Con hollow, solo el aro exterior de un píxel (para contornos que no se vean a través al desvanecerse).
+function pixelTriangle(c, x, y, n, dx, dy, color, grow, hollow = false) {
   const l = Math.hypot(dx, dy) || 1;
   const ux = dx / l, uy = dy / l, vx = -uy, vy = ux;
   const r = n / 2, cx = n / 2, cy = n / 2;
@@ -1356,10 +1453,25 @@ function pixelTriangle(c, x, y, n, dx, dy, color, grow) {
   c.fillStyle = color;
   for (let j = -grow; j < n + grow; j++) for (let i = -grow; i < n + grow; i++) {
     const px = i + 0.5, py = j + 0.5;
-    if (sgn * edge(A, B, px, py) >= -grow && sgn * edge(B, C, px, py) >= -grow && sgn * edge(C, A, px, py) >= -grow) {
+    const inTri = g => sgn * edge(A, B, px, py) >= -g && sgn * edge(B, C, px, py) >= -g && sgn * edge(C, A, px, py) >= -g;
+    if (inTri(grow) && !(hollow && inTri(grow - 1))) {
       c.fillRect(x + i * PIXEL, y + j * PIXEL, PIXEL, PIXEL);
     }
   }
+}
+
+// Color mezclado con blanco (f = 0 igual, 1 blanco). Para el contorno claro de las flechas del radar.
+const lightCache = new Map();
+function lighten(hex, f) {
+  const key = hex + f;
+  let v = lightCache.get(key);
+  if (!v) {
+    const n = parseInt(hex.slice(1), 16);
+    const ch = sh => Math.round(((n >> sh) & 255) + (255 - ((n >> sh) & 255)) * f);
+    v = `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+    lightCache.set(key, v);
+  }
+  return v;
 }
 
 // Recorta el segmento (ax, ay)-(bx, by) al rectángulo [x0, x1] × [y0, y1] (Liang-Barsky).

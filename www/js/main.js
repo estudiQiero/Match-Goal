@@ -79,7 +79,27 @@ $('#half').value = prefs.halfMinutes;
 $('#difficulty').value = prefs.difficulty;
 $('#pace').value = prefs.pace;
 // Efecto de pantalla: líneas de barrido por encima de todo, sin tocar el dibujo del juego
-function applyScreenFx() { document.body.classList.toggle('scanlines', prefs.screenFx === 'scanlines'); }
+function applyScreenFx() {
+  const fx = prefs.screenFx;
+  document.body.classList.toggle('scanlines', fx === 'scanlines');
+  document.body.classList.toggle('scanlines-fine', fx === 'fine');
+  // Un píxel real de la pantalla (en retina, medio píxel CSS): grosor de las scanlines finas.
+  document.body.style.setProperty('--dp', `${1 / Math.max(1, Math.round(devicePixelRatio || 1))}px`);
+  // Botón del menú principal: normales → finas → desactivadas (lo mismo que Opciones → Pantalla).
+  const tile = $('#scanlines-tile');
+  const icon = tile.querySelector('canvas');
+  icon.dataset.icon = fx === 'off' ? 'tv-off' : 'tv-on';
+  drawIcon(icon, icon.dataset.icon);
+  tile.classList.toggle('selected', fx !== 'off');
+  $('#scanlines-summary').textContent = fx === 'scanlines' ? 'Normales' : fx === 'fine' ? 'Finas' : 'Desactivadas';
+  $('#screen-fx').value = fx;
+}
+const FX_ORDER = ['scanlines', 'fine', 'off'];
+$('#scanlines-tile').addEventListener('click', () => {
+  prefs.screenFx = FX_ORDER[(FX_ORDER.indexOf(prefs.screenFx) + 1) % FX_ORDER.length];
+  savePrefs(prefs);
+  applyScreenFx();
+});
 $('#screen-fx').value = prefs.screenFx;
 $('#screen-fx').addEventListener('change', () => {
   prefs.screenFx = $('#screen-fx').value;

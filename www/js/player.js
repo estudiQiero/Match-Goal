@@ -204,7 +204,8 @@ export class Player {
   }
 
   // Gasta o recupera energía. gameMin = minutos de partido que han pasado en este paso.
-  tire(gameMin) {
+  // wear: cuánto más deprisa se gasta (en la segunda parte, FATIGUE.secondHalf).
+  tire(gameMin, wear = 1) {
     const sp = Math.hypot(this.vx, this.vy);
     if (sp > FATIGUE.walk) {
       const e = Math.min(1.2, sp / PLAYER.speed);
@@ -212,7 +213,7 @@ export class Player {
       if (this.hasBall) k *= FATIGUE.ballDrain;
       if (this.burstT > 0) k *= FATIGUE.burstDrain;
       else if (this.sprinting) k *= FATIGUE.sprintDrain;
-      this.stamina -= k * gameMin;
+      this.stamina -= k * wear * gameMin;
     } else {
       // Parado se recupera del todo; andando, menos.
       this.stamina += FATIGUE.recover * (1 - sp / FATIGUE.walk * 0.7) * gameMin;

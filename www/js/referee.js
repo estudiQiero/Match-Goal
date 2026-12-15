@@ -85,7 +85,8 @@ export class Linesman {
     this.state = 'normal';
     this.kit = REF_KIT;                      // mismo uniforme que el árbitro
     this.index = index;
-    this.flagT = 0;                          // > 0: banderín levantado (fuera de juego)
+    this.isLinesman = true;                  // lleva la bandera en la mano derecha
+    this.flagT = 0;                          // > 0: bandera levantada (fuera de juego, falta o banda)
   }
 
   place(x) { this.x = x; this.vx = 0; }

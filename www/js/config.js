@@ -95,6 +95,16 @@ export const RESTART = {
   cardShow: 3,          // segundos que se ve la tarjeta encima del jugador
 };
 
+// Faltas: una entrada en plancha que se lleva al rival sin tocar el balón es falta; si toca el balón
+// pero entra por la espalda del que lo lleva, casi siempre también. Falta directa donde ha sido (en
+// el área, penalti). Probabilidad de tarjeta amarilla según la entrada:
+export const FOUL = {
+  behindBall: 0.8,      // por detrás, aunque toque el balón: falta este tanto de las veces
+  card: 0.08,           // entrada normal
+  cardBehind: 0.45,     // por detrás
+  cardHard: 0.2,        // y esto más si llega lanzado (más de 6 m/s)
+};
+
 // Saque de banda con las manos.
 export const THROW = {
   min: 5, max: 16,      // velocidad horizontal (m/s) con fuerza 0 y 1
@@ -166,7 +176,8 @@ export const FATIGUE = {
   sprintDrain: 2,                     // esprintar cansa el doble
   recover: 0.012,                     // recuperación por minuto de partido parado
   walk: 2.2,                          // por debajo de esta velocidad (m/s) ya se recupera algo
-  halfTime: 0.15,                     // lo que se recupera en el descanso
+  halfTime: 0.4,                      // en el descanso se recuperan 2 niveles (cada nivel es 0,2)…
+  secondHalf: 4 / 3,                  // …pero en la segunda parte se gasta energía 1/3 más deprisa
 };
 
 // Chut a puerta del jugador que manejas: va hacia donde apunta el CUERPO, con ayuda para que

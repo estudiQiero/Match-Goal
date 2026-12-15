@@ -30,11 +30,12 @@
 
       <!-- Pantalla principal: cuatro botones con icono -->
       <section id="view-home" class="view">
-        <div class="tiles four">
+        <div class="tiles five">
           <button type="button" class="tile" data-view="mode"><img src="img/balon.png?v=4" alt=""><span>Modo de juego</span><small id="mode-summary"></small></button>
           <button type="button" class="tile" data-view="controls"><canvas data-icon="pad"></canvas><span>Controles</span><small>Teclado y mando</small></button>
           <button type="button" class="tile" data-view="options"><canvas data-icon="shirt"></canvas><span>Opciones</span><small>Equipos y partido</small></button>
           <button type="button" class="tile" id="sound-tile"><canvas data-icon="sound-on"></canvas><span>Sonido</span><small id="sound-summary">Activado</small></button>
+          <button type="button" class="tile" id="scanlines-tile"><canvas data-icon="tv-on"></canvas><span>Scanlines</span><small id="scanlines-summary">Activadas</small></button>
         </div>
       </section>
 
@@ -131,6 +132,7 @@
             <select id="screen-fx">
               <option value="off">Normal</option>
               <option value="scanlines">Scanlines</option>
+              <option value="fine">Scanlines finas</option>
             </select>
           </label>
           <label>Desarrollo

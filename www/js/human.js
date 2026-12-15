@@ -126,7 +126,8 @@ export class Human {
       if (!canAct) { this.press = null; this.queued = null; this.restartT = 0; return; }
       // Te toca sacar (banda, córner, puerta o centro): el jugador no se mueve hasta que golpees.
       // Si no lo haces en unos segundos, saca él solo, para que el partido nunca se quede parado.
-      if (p.mustPass && !this.press && !this.queued) {
+      // El saque de centro no: ese te espera siempre (si te vas, el partido se queda en el centro).
+      if (p.mustPass && !this.press && !this.queued && match.state !== 'kickoff') {
         this.restartT = (this.restartT || 0) + dt;
         if (this.restartT > KICK.autoRestart) { this.restartT = 0; this.team.carrierAI(match, p, dt); return; }
       } else this.restartT = 0;

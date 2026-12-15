@@ -1,4 +1,4 @@
-import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART, KEEPER, PACE, shotScale } from './config.js';
+import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART, KEEPER, PACE, FOUL, shotScale } from './config.js';
 import { Ball } from './ball.js';
 import { Team } from './team.js';
 import { sfx } from './sound.js';
@@ -14,7 +14,8 @@ const F = FIELD;
 const EXTRA_MAX = 12;
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const OFFSIDE_TOL = 0.3;   // margen (m): «en línea» no es fuera de juego
-const OFFSIDE_FLAG = 3;    // segundos con el banderín en alto
+const OFFSIDE_FLAG = 3;    // segundos con la bandera en alto (fuera de juego)
+const SIGNAL_FLAG = 2;     // …y en faltas y saques de banda
 
 // Mapa de pisadas: celdas de WEAR_CELL m desde (-WEAR_PAD, -WEAR_PAD).
 export const WEAR_CELL = 0.5, WEAR_PAD = 2;
@@ -66,7 +67,7 @@ export class Match {
     this.restartTaker = null;
     this.message = '';
     this.messageT = 0;
-    this.stats = { shots: [0, 0], possession: [0, 0] };
+    this.stats = { shots: [0, 0], possession: [0, 0], fouls: [0, 0] };
     this.events = [];
     this.setupKickoff(this.home);
     // Partido de verdad (no el de fondo del menú ni las pruebas): empieza saliendo del vestuario.
@@ -122,7 +123,7 @@ export class Match {
     }
   }
 
-  caution(p, g) {
+  caution(p, g, reason = 'distancia') {
     sfx.whistle(0.5);
     p.encroachT = 0;
     p.yellows = (p.yellows || 0) + 1;
@@ -135,7 +136,8 @@ export class Match {
       this.sendOff(p);
       return;
     }
-    this.show(`Tarjeta amarilla (${who}): no respeta la distancia`, 2.5);
+    this.show(`Tarjeta amarilla (${who}): ${reason === 'falta' ? 'falta' : 'no respeta la distancia'}`, 2.5);
+    if (!g) return;
     // Lo apartan hasta la distancia.
     const dx = p.x - g.x, dy = p.y - g.y, d = Math.hypot(dx, dy) || 1;
     p.place(g.x + dx / d * (g.r + 1), g.y + dy / d * (g.r + 1));
@@ -233,21 +235,71 @@ export class Match {
     this.offside = null;
     const team = p.team.opponent;
     const x = Math.max(F.x0 + 1, Math.min(F.x1 - 1, pos.x)), y = Math.max(F.y0 + 1, Math.min(F.y1 - 1, pos.y));
+    this.raiseFlag(x, OFFSIDE_FLAG);
+    this.startFreekick(team, x, y, 'Fuera de juego');
+  }
+
+  // El linier de esa mitad del campo levanta la bandera (con la mano derecha) unos segundos.
+  raiseFlag(x, t = SIGNAL_FLAG) {
     const lm = this.linesmen.find(l => (x >= L / 2) === (l.half === 1));
-    if (lm) lm.flagT = OFFSIDE_FLAG;
+    if (lm) lm.flagT = Math.max(lm.flagT, t);
+  }
+
+  // Juego parado para una falta (o un penalti) a favor de `team` en (x, y): el árbitro va a por el
+  // balón y lo planta en el sitio; luego saca el jugador más cercano.
+  startFreekick(team, x, y, msg, penalty = false) {
     const ball = this.ball;
     if (ball.owner) ball.owner.hasBall = false;
     ball.owner = null;
     ball.dead = true;
+    this.offside = null;
     for (const q of this.players) { q.mustPass = false; q.carrying = false; q.throwIn = false; }
-    this.out = { kind: 'freekick', team, taker: null, fetcher: null, x, y, phase: 'settle', t: 0, crowdT: 0, fetchT: 0 };
+    this.out = { kind: 'freekick', team, taker: null, fetcher: null, x, y, penalty, phase: 'settle', t: 0, crowdT: 0, fetchT: 0 };
     this.outActors = new Set();
     this.state = 'out';
     this.restartTaker = null;
     this.restartWait = 99;
-    this.show('Fuera de juego', 2);
-    this.restartName = 'Falta';
+    this.show(msg, 2);
+    this.restartName = penalty ? 'Penalti' : 'Falta';
     sfx.whistle(0.6);
+  }
+
+  // ---------- Faltas ----------
+
+  // Doble toque: quien saca (de centro, falta, penalti, banda, córner o puerta) vuelve a tocar el
+  // balón sin que lo haya tocado nadie más. Falta para el rival donde ha sido (nunca penalti).
+  doubleTouch(p) {
+    this.twoTouch = null;
+    const b = this.ball;
+    const x = Math.max(F.x0 + 1, Math.min(F.x1 - 1, b.x)), y = Math.max(F.y0 + 1, Math.min(F.y1 - 1, b.y));
+    this.stats.fouls[p.team === this.home ? 0 : 1]++;
+    this.raiseFlag(x);
+    this.startFreekick(p.team.opponent, x, y, 'Falta · doble toque');
+  }
+
+  // ¿Llega `p` por detrás de `v`? (desde la espalda, según hacia dónde corre o mira `v`)
+  fromBehind(p, v) {
+    const sp = Math.hypot(v.vx, v.vy);
+    const fx = sp > 1 ? v.vx / sp : v.fx, fy = sp > 1 ? v.vy / sp : v.fy;
+    const dx = p.x - v.x, dy = p.y - v.y, d = Math.hypot(dx, dy) || 1;
+    return (dx * fx + dy * fy) / d < -0.35;
+  }
+
+  // Falta de `f` sobre `v`: el árbitro pita. Falta directa a favor del equipo de `v` donde ha sido;
+  // dentro del área de `f`, penalti. Por detrás o muy fuerte, a menudo tarjeta amarilla.
+  callFoul(f, v) {
+    if (this.state !== 'play') return false;
+    const team = v.team;
+    let x = Math.max(F.x0 + 1, Math.min(F.x1 - 1, v.x)), y = Math.max(F.y0 + 1, Math.min(F.y1 - 1, v.y));
+    const penalty = f.team.progress(x) < F.boxDepth / F.length && Math.abs(y - CY) < F.boxWidth / 2;
+    if (penalty) { x = f.team.ownGoalX + f.team.dir * F.penaltySpot; y = CY; }
+    this.stats.fouls[f.team === this.home ? 0 : 1]++;
+    this.raiseFlag(x);
+    this.startFreekick(team, x, y, penalty ? '¡Penalti!' : `Falta de ${f.team.name} · ${f.number}`, penalty);
+    const behind = this.fromBehind(f, v), hard = Math.hypot(f.vx, f.vy) > 6;
+    const card = (behind ? FOUL.cardBehind : FOUL.card) + (hard ? FOUL.cardHard : 0);
+    if (Math.random() < card) this.caution(f, null, 'falta');
+    return true;
   }
 
   // Quién saca y desde dónde (con los casos del entrenamiento sin jugadores de campo).
@@ -422,8 +474,18 @@ export class Match {
     taker.throwIn = kind === 'throw';
     taker.faceTo(kind === 'corner' ? team.oppGoalX - team.dir * 11 : kind === 'freekick' ? team.oppGoalX : L / 2, CY);
     // Saques de banda, de esquina y de puerta: no hay fuera de juego en ese golpeo.
-    taker.restartKick = kind === 'throw' || kind === 'corner' || kind === 'goalkick';
-    this.restartKind = kind;
+    taker.restartKick = kind === 'throw' || kind === 'corner' || kind === 'goalkick' || !!r.penalty;
+    this.restartKind = r.penalty ? 'penalty' : kind;
+    if (r.penalty) {
+      // Penalti: el portero en la línea de gol, y el resto fuera del área (a 9,15 m del punto).
+      const def = team.opponent, gk = def.gk;
+      if (gk) { gk.place(def.ownGoalX + def.dir * 0.3, CY); gk.faceTo(x, y); }
+      const edge = def.ownGoalX + def.dir * (F.boxDepth + 1.5);
+      for (const q of this.players) {
+        if (q === taker || q === gk) continue;
+        if (def.progress(q.x) < (F.boxDepth + 1) / F.length && Math.abs(q.y - CY) < F.boxWidth / 2 + 1) q.place(edge, q.y);
+      }
+    }
     if (kind === 'freekick') {
       // En la falta, los rivales a 9,15 m del balón.
       for (const o2 of team.opponent.players) {
@@ -484,18 +546,31 @@ export class Match {
 
   giveBall(p, mustPass = false) {
     const ball = this.ball;
+    // Doble toque: quien ha sacado no puede volver a jugar el balón hasta que lo toque otro.
+    if (this.twoTouch && !mustPass) {
+      if (p === this.twoTouch && this.state === 'play') { this.doubleTouch(p); return; }
+      this.twoTouch = null;
+    }
+    if (mustPass) this.twoTouch = null;
+    p.restartBall = mustPass;          // este balón es un saque: su primer golpeo cuenta como tal
     if (ball.owner) ball.owner.hasBall = false;
     ball.owner = p;
-    ball.lastTouch = p;
     p.hasBall = true;
     p.mustPass = mustPass;
     p.stealCD = 0.4;
+    // Si es su propio balón, que se le había adelantado un poco al conducir, sigue con la jugada:
+    // no vuelve a controlar ni a pensar desde cero.
+    const again = ball.lastTouch === p && p.lostT != null && this.time - p.lostT < 1.2 && !mustPass;
+    ball.lastTouch = p;
+    if (again) return;
     p.holdT = 0;
     // Recibe, mira, controla y juega: lo que tarda depende del ritmo elegido (con un rival encima, menos).
     const pace = this.pace, rival = p.team.opponent?.nearestTo(p.x, p.y);
     const pressed = rival && Math.hypot(rival.x - p.x, rival.y - p.y) < pace.pressDist;
     p.thinkT = pressed ? pace.pressured + Math.random() * 0.15
       : pace.control[0] + Math.random() * (pace.control[1] - pace.control[0]);
+    p.ctrlT = p.thinkT;           // mientras mira y piensa, lleva el balón sin prisa (no se queda parado)
+    p.regateT = 0; p.carryA = undefined; p.fetching = false;
     p.touchCD = 0;
     // Primer control: durante un instante atrae el balón al pie, delante y hacia donde quiere ir.
     p.trapT = PLAYER.trapTime;
@@ -504,6 +579,11 @@ export class Match {
   }
 
   onKick(p, type) {
+    if (this.twoTouch) {
+      if (p !== this.twoTouch) this.twoTouch = null;
+      else if (this.state === 'play') { this.doubleTouch(p); return; }
+    }
+    if (p.restartBall) { p.restartBall = false; this.twoTouch = p; }
     this.offsideOnKick(p);
     noteKick(this, p, type);
     if (this.state !== 'play' && this.state !== 'restart' && this.state !== 'kickoff') return;
@@ -579,12 +659,15 @@ export class Match {
       this.trample(dt);
       // Cansancio, en minutos de partido (45 por parte, dure lo que dure la parte de verdad).
       const gameMin = dt * 45 / this.halfDuration;
-      for (const p of this.players) p.tire(gameMin);
+      const wear = this.half === 2 ? FATIGUE.secondHalf : 1;
+      for (const p of this.players) p.tire(gameMin, wear);
       const owner = this.ball.owner || this.ball.lastTouch;
       if (owner) this.stats.possession[owner.team === this.home ? 0 : 1] += dt;
       this.contacts(dt);
       if (this.ball.onPost) { sfx.post(); this.ball.onPost = false; }
       if (this.state === 'play') this.checkOffside();
+      // Ya lo ha tocado otro (un rival, un compañero, el portero…): quien sacó puede volver a jugar.
+      if (this.twoTouch && this.ball.lastTouch && this.ball.lastTouch !== this.twoTouch) this.twoTouch = null;
       if (this.state !== 'play') return;
       if (ev) this.handleEvent(ev);
       // Al cumplirse el tiempo, el árbitro no pita en mitad de una ocasión: espera a que acabe
@@ -645,7 +728,7 @@ export class Match {
 
     const dx = ball.x - p.x, dy = ball.y - p.y, d = Math.hypot(dx, dy);
     // Se le ha escapado: el balón queda suelto y se lo lleva quien llegue antes (él también).
-    if (d > PLAYER.loseDist) { ball.owner = null; p.hasBall = false; return; }
+    if (d > PLAYER.loseDist) { ball.owner = null; p.hasBall = false; p.lostT = this.time; return; }
     p.touchCD = Math.max(0, (p.touchCD || 0) - dt);
     if (ball.z > 0.3 || p.state !== 'normal') return;
 
@@ -744,7 +827,11 @@ export class Match {
     for (const p of players) {
       if (p.state !== 'slide' || p.slideHit) continue;
       if (dist(p.x, p.y, ball.x, ball.y) < 1.1 && ball.z < 0.6 && ball.owner !== p && !ball.owner?.mustPass) {
+        // Llega al balón, pero si entra por la espalda del que lo lleva y lo derriba, es falta.
+        const victim = ball.owner && ball.owner.team !== p.team ? ball.owner : null;
+        const foul = victim && this.fromBehind(p, victim) && Math.random() < FOUL.behindBall;
         if (ball.owner) ball.owner.fall(0.7);
+        if (foul) { p.slideHit = true; if (this.callFoul(p, victim)) return; }
         ball.owner = null;
         const sp = Math.hypot(p.vx, p.vy);
         ball.kick(p.fx * (6 + sp * 0.6), p.fy * (6 + sp * 0.6) + (Math.random() - 0.5) * 3, 0.5);
@@ -758,6 +845,8 @@ export class Match {
             o.fall();
             p.slideHit = true;
             if (o === ball.owner) { ball.owner = null; o.hasBall = false; }
+            // Se lleva al jugador sin tocar el balón: falta.
+            if (this.callFoul(p, o)) return;
           }
         }
       }
@@ -772,6 +861,7 @@ export class Match {
     let best = null, bestD = Infinity, bestDist = 0;
     for (const p of players) {
       if (p.kickCD > 0) continue;
+      if (p === this.twoTouch && !p.human) continue;     // la IA no comete doble toque: lo deja pasar
       const d = dist(p.x, p.y, ball.x, ball.y);
       const gkHands = p.isGK && this.inOwnBox(p);
       // El portero alcanza según su postura (de pie, estirándose en el aire o ya tumbado).
@@ -927,6 +1017,7 @@ export class Match {
       const team = last.opponent;
       const x = Math.max(F.x0 + 1, Math.min(F.x1 - 1, ball.x));
       const y = ball.y < CY ? F.y0 : F.y1;
+      this.raiseFlag(x);
       this.beginOut('throw', team, x, y);
       return;
     }
@@ -1032,7 +1123,7 @@ export class Match {
     } else if (this.state === 'half') {
       this.half = 2;
       this.clock = 0;
-      // En el descanso se recupera un poco.
+      // En el descanso se recuperan dos niveles de cansancio.
       for (const p of this.players) p.stamina = Math.min(1, p.stamina + FATIGUE.halfTime);
       for (const t of this.teams) t.dir *= -1;
       this.setupKickoff(this.away);

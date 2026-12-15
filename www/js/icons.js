@@ -47,6 +47,17 @@ const ICONS = {
     'kggggggk.rr.rr..', 'kggggggk..rrr...', 'kggggggk..rrr...', 'kggggggk.rr.rr..', 'kkkkggk..r...r..',
     '....kgk.........', '.....kk.........', '......k.........',
   ],
+  // Televisor antiguo: con líneas de barrido (activadas) o con la pantalla lisa (desactivadas).
+  'tv-on': [
+    '................', '....k.....k.....', '.....k...k......', '......k.k.......', 'kkkkkkkkkkkkkk..',
+    'kbbbbbbbbbbbkGk.', 'kBBBBBBBBBBBkgk.', 'kbbbbbbbbbbbkGk.', 'kBBBBBBBBBBBkgk.', 'kbbbbbbbbbbbkGk.',
+    'kBBBBBBBBBBBkgk.', 'kbbbbbbbbbbbkGk.', 'kkkkkkkkkkkkkkk.', '..kk.......kk...',
+  ],
+  'tv-off': [
+    '................', '....k.....k.....', '.....k...k......', '......k.k.......', 'kkkkkkkkkkkkkk..',
+    'kbbbbbbbbbbbkGk.', 'kbbbbbbbbbbbkgk.', 'kbbbbbbbbbbbkGk.', 'kbbbbbbbbbbbkgk.', 'kbbbbbbbbbbbkGk.',
+    'kbbbbbbbbbbbkgk.', 'kbbbbbbbbbbbkGk.', 'kkkkkkkkkkkkkkk.', '..kk.......kk...',
+  ],
   'vs-cpu': [
     '................', '..kkkk..kkkkkkk.', '.kssssk.kbbbbbk.', '.kssssk.kbwbwbk.', '..kssk..kbbbbbk.',
     '.krrrrk.kbwwwbk.', 'krrrrrrkkbbbbbk.', 'krkrrkrk.kkkkk..', 'krkrrkrk...kk...', '..krrk....kkkk..',
