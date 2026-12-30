@@ -147,10 +147,19 @@ function hat(v) {
   return [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]][i] || null;
 }
 
+// Tras pulsar «Jugar» o «Continuar» con el mando, el partido no ve sus botones hasta que se
+// sueltan: si no, ese mismo botón haría un pase o un chut nada más empezar.
+const padMuted = new Set();
+export function mutePads() { connectedPads().forEach((g, i) => padMuted.add(i)); }
+
 function gamepad(index) {
   return () => {
     const g = connectedPads()[index];
     if (!g) return null;
+    if (padMuted.has(index)) {
+      if (g.buttons.some(b => b.pressed)) return null;
+      padMuted.delete(index);
+    }
     let x = g.axes[0] || 0, y = g.axes[1] || 0;
     const h = g.mapping === 'standard' ? null : hat(g.axes[9]);
     if (h) [x, y] = h;

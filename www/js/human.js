@@ -1,6 +1,8 @@
-import { KICK, PITCH, PLAYER, SHOT, BALL, THROW, OUT, FIELD, shotScale } from './config.js';
+import { KICK, PITCH, PLAYER, SHOT, BALL, THROW, OUT, FIELD, KEEPER, shotScale } from './config.js';
 import { predictBall } from './team.js';
 import { Ball } from './ball.js';
+import { cornerMove, crowded } from './corner.js';
+import { goalThreat, threatAt, keeperStance, diveAt } from './keeper.js';
 
 const SIM_BALL = new Ball();   // balón de prueba para calcular trayectorias
 
@@ -43,6 +45,10 @@ export class Human {
     this.queued = null;         // golpeo decidido esperando a tener el balón al alcance: { type, power, t, shot }
     this.autoT = Math.random(); // reloj del medidor automático
     this.switchT = 0;
+    // Portero: tiempo que aún lo llevas tras el peligro, si lo has cogido con «cambiar», y su último saque.
+    this.keeperT = 0;
+    this.keeperPick = false;
+    this.kickedId = -1;
   }
 
   // Medidor automático: de flojo a fuerte en autoUp s y de vuelta en autoDown s, sin parar.
@@ -93,11 +99,18 @@ export class Human {
     const swDown = inp.sw && !this.prev.sw;
     this.prev = { a: inp.a, b: inp.b, sw: !!inp.sw };
     this.switchT = Math.max(0, this.switchT - dt);
+    // Balón parado (van a por él, lo llevan a su sitio): cualquier botón va directo al saque.
+    if (aDown || bDown || swDown) match.skipOut();
 
     // ¿A quién manejo?
     const owner = ball.owner;
-    if (owner && owner.team === team && !owner.isGK) {
+    // (Con el portero en automático nunca lo llevas tú: lo hace todo la CPU.)
+    if (owner && owner.team === team && !(owner.isGK && team.autoKeeper)) {
       this.setPlayer(owner);
+      if (owner.isGK) this.keeperT = KEEPER.controlHold;
+      this.keeperPick = false;
+    } else if (this.wantsKeeper(match, swDown, dt)) {
+      this.setPlayer(team.gk);
     } else if (!this.player || this.player.isGK) {
       this.setPlayer(team.nearestTo(ball.x, ball.y, p => !p.isGK));
     } else if (this.switchT <= 0 && !(owner && owner.team === team)) {
@@ -113,8 +126,11 @@ export class Human {
 
     const p = this.player;
     if (!p) return;
+    if (p.isGK) p.look = null;
     if (match.state === 'kickoff' && match.restartTaker !== p) { p.mx = p.my = 0; }
     else { p.mx = inp.x; p.my = inp.y; }
+    // Córner: mientras no toques la dirección, tu jugador también va solo a su sitio o a su marca.
+    if (match.corner && !p.hasBall && !p.isGK && p.state === 'normal' && Math.hypot(inp.x, inp.y) < 0.2) cornerMove(match, p);
 
     // En el saque de centro solo puede jugar quien saca, y solo después del silbato.
     const canAct = match.state === 'play' ||
@@ -131,10 +147,14 @@ export class Human {
         this.restartT = (this.restartT || 0) + dt;
         if (this.restartT > KICK.autoRestart) { this.restartT = 0; this.team.carrierAI(match, p, dt); return; }
       } else this.restartT = 0;
+      // Con el balón en las manos no se puede estar siempre: a los pocos segundos saca solo.
+      if (match.inHands(p) && (p.holdT = (p.holdT || 0) + dt) > KEEPER.holdMax && !this.press && !this.queued) { team.keeperAI(match, p, dt); return; }
       this.kickInput(match, inp, dt, { aDown, bDown, aUp, bUp });
       return;
     }
     this.restartT = 0;
+
+    if (p.isGK) { this.press = this.queued = null; this.keeperInput(match, inp, dt, aDown, bDown); return; }
 
     // Chut pendiente: si al pulsar estabas en posición de chut y el balón se te ha separado un poco
     // (sin que nadie más lo toque), el chut no se pierde. Sigue contando la pulsación y, en cuanto
@@ -152,7 +172,7 @@ export class Human {
     if (match.state !== 'play') { this.pendingAerial = null; return; }
 
     // Cambiar de jugador: al más cercano al balón (que no sea el portero ni el que ya llevas).
-    if (swDown) {
+    if (swDown && !this.swUsed) {
       const near = team.nearestTo(ball.x, ball.y, q => !q.isGK && q !== p);
       if (near) { this.setPlayer(near); this.switchT = 1.0; }
       return;
@@ -183,6 +203,57 @@ export class Human {
       if (aerial) this.strikeAerial(match, inp, 0.7);
       else if (high && p.jump(1)) this.pendingAerial = 0.7;
     }
+  }
+
+  // ---------- Tu portero ----------
+
+  // ¿Toca manejar al portero? Pasas a él solo cuando hay peligro de verdad: un tiro a puerta, un rival
+  // solo dentro del área o un penalti en contra. También con «cambiar», si de los demás es el que tiene
+  // el balón más cerca. Cuando pasa el peligro (y ya está en pie), vuelves a un jugador de campo.
+  wantsKeeper(match, swDown, dt) {
+    const team = this.team, k = team.gk, ball = match.ball, o = ball.owner;
+    this.swUsed = false;
+    this.keeperT = Math.max(0, (this.keeperT || 0) - dt);
+    if (!k?.isGK || team.autoKeeper) { this.keeperT = 0; this.keeperPick = false; return false; }
+    const penalty = match.restartKind === 'penalty' && o?.mustPass && o.team !== team;
+    if (match.state !== 'play' && !penalty) { this.keeperT = 0; this.keeperPick = false; return false; }
+    const near = dist(ball.x, ball.y, team.ownGoalX, CY) < KEEPER.pickDist * shotScale();
+    // ¿Es el portero, quitando al que ya llevas, el más cercano al balón?
+    const closest = team.nearestTo(ball.x, ball.y, q => q !== this.player || q === k) === k;
+    if (!near && !closest) this.keeperPick = false;        // el balón se ha ido lejos: lo sueltas
+    if (swDown && match.state === 'play') {
+      if (this.player !== k && closest) { this.keeperPick = true; this.swUsed = true; }
+      else if (this.player === k) { this.keeperPick = false; this.keeperT = 0; }
+    }
+    const inBox = o && o.team !== team && team.progress(o.x) < FIELD.boxDepth / FIELD.length &&
+      Math.abs(o.y - CY) < FIELD.boxWidth / 2;
+    // Conduciendo fuera del área, si el toque se le va un poco largo sigues con él para recuperarlo.
+    const mine = this.player === k && !o && ball.lastTouch === k && ball.kickId !== this.kickedId && dist(k.x, k.y, ball.x, ball.y) < 5;
+    if (mine || penalty || goalThreat(team, match) || (inBox && k.facing)) this.keeperT = KEEPER.controlHold;
+    return this.keeperPick || this.keeperT > 0 || (this.player === k && k.state !== 'normal');
+  }
+
+  // Sin el balón. Si no tocas la dirección se coloca solo; tirarse, solo cuando lo pides:
+  //  raso → estirada a ras de suelo; alto → estirada alta, o salto si el balón viene por el centro.
+  //  Va hacia el lado que pulses; si no pulsas ninguno, hacia donde va el balón.
+  // Sin tiro ni rival cerca no se tira al suelo: raso es un acelerón.
+  keeperInput(match, inp, dt, aDown, bDown) {
+    const p = this.player, team = this.team, ball = match.ball;
+    if (p.state !== 'normal') return;
+    if (Math.hypot(inp.x, inp.y) < 0.2 || match.state !== 'play') team.keeperAI(match, p, dt);
+    else { p.stance = keeperStance(team, match, p); p.planted = false; }
+    p.look = ball;
+    if (match.state !== 'play' || !(aDown || bDown)) return;
+    const th = goalThreat(team, match), o = ball.owner;
+    const close = o && o.team !== team && dist(o.x, o.y, p.x, p.y) < KEEPER.diveRival;
+    if (!th && !close) { if (aDown) p.burst(); else p.jump(1); return; }
+    const s = th ? threatAt(team, match, p, th) : { t: 0.3, y: ball.y, z: 0 };
+    const side = Math.abs(inp.y) > 0.3 ? Math.sign(inp.y) : 0;
+    if (bDown && !side && Math.abs(s.y - p.y) < KEEPER.standSave) { p.jump(1); return; }
+    // Hacia el lado del balón, llega con la fuerza justa; si eliges el otro lado, te has equivocado.
+    const right = !side || side === Math.sign(s.y - p.y);
+    if (right) diveAt(p, { ...s, t: Math.min(s.t, KEEPER.diveLead), z: bDown ? 2 : 0 });
+    else p.dive(side, 5, bDown);
   }
 
   // ¿Hay un rival al que entrar? Cerca de ti y con el balón (o con el balón cerca de los dos).
@@ -260,7 +331,7 @@ export class Human {
       // En posición de chut llega algo más lejos con la pierna: el disparo sale al soltar, sin esperas.
       const reach = this.canShoot || q.shot ? SHOT.reach : PLAYER.kickReach;
       // En el saque de banda el balón está en las manos, por encima de la cabeza: sale igualmente.
-      if (Math.hypot(ball.x - p.x, ball.y - p.y) < reach && (ball.z < 1 || p.throwIn)) {
+      if (Math.hypot(ball.x - p.x, ball.y - p.y) < reach && (ball.z < 1 || p.throwIn || match.inHands(p))) {
         this.queued = null;
         this.release(match, inp, q.type, q.power, q.shot);
       } else if ((q.t += dt) > (q.shot ? SHOT.queueTime : KICK.queueTime)) this.queued = null;
@@ -341,7 +412,8 @@ export class Human {
     const k = this.plan(match, inp, type, power, true, shot);
     ball.kick(k.vx, k.vy, Math.max(0, k.vz), 0);
     ball.lastTouch = p;
-    p.hasBall = false; p.mustPass = false; p.throwIn = false; p.carrying = false;
+    p.hasBall = false; p.mustPass = false; p.throwIn = false; p.carrying = false; p.holdT = 0;
+    this.keeperT = 0; this.kickedId = ball.kickId;
     p.kickCD = PLAYER.kickCooldown; p.kickAnim = 0.25;
     const l = Math.hypot(k.vx, k.vy) || 1;
     p.fx = k.vx / l; p.fy = k.vy / l;
@@ -382,7 +454,7 @@ export class Human {
     }
     const over = Math.max(0, power - SHOT.overPower);
     const sigma = (SHOT.base + SHOT.offAngle * off + SHOT.speed * sp + SHOT.late * late + SHOT.overError * over +
-      SHOT.distance * Math.max(0, dGoal - 12)) / p.skill;
+      SHOT.distance * Math.max(0, dGoal - 12)) / p.touchSkill;
     if (random) ang += (R() + R() - 1) * sigma + lateSign * late * 0.05;
     const dx = Math.cos(ang), dy = Math.sin(ang);
 
@@ -456,7 +528,7 @@ export class Human {
     const l = Math.hypot(k.vx, k.vy) || 1;
     const off = p.throwIn ? 0.1 : 0.45;
     b.reset(p.x + k.vx / l * off, p.y + k.vy / l * off);
-    b.z = p.throwIn ? OUT.throwHeight : 0;
+    b.z = p.throwIn ? OUT.throwHeight : match.inHands(p) ? 1 : 0;
     b.kick(k.vx, k.vy, k.vz, 0);
     const pts = [[b.x, b.y, b.z]];
     const dt = 1 / 60;
@@ -476,6 +548,8 @@ export class Human {
     if (Math.hypot(inp.x, inp.y) < 0.3 && team.progress(p.x) > 0.7) {
       dir = { x: team.oppGoalX - p.x, y: CY - p.y };
     }
+    const c = crowded(match, p);              // córner: con un defensa encima, peor remate
+    if (c) { const a = (Math.random() - 0.5) * 0.7 * c, k = Math.cos(a), s = Math.sin(a); dir = { x: dir.x * k - dir.y * s, y: dir.x * s + dir.y * k }; power *= 1 - 0.35 * c; }
     p.kick(ball, dir.x, dir.y, power, ball.z - p.z > 1.3 ? 'header' : 'volley');
     match.onKick(p, 'shot');
   }

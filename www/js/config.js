@@ -52,13 +52,35 @@ export const shotScale = () => Math.min(1, FIELD.length / 75);
 export const KEEPER = {
   standing: [1.1, 2.5],     // de pie (si salta, la altura sube con el salto)
   diving: [1.8, 1.7],       // en el aire, durante la primera parte de la estirada
+  divingHigh: [1.8, 2.6],   // estirada alta (a la escuadra): por debajo de highMin le pasa el balón
+  highMin: 0.7,
   lying: [1.2, 0.5],        // ya en el suelo, al final de la estirada
   diveAir: 0.35,            // segundos de estirada en el aire (luego, tumbado)
   diveTime: 0.6,
   smother: 8,               // uno contra uno en su área: probabilidad por segundo de quitarle el balón al rival
   priority: 1.5,            // en su área, gana el balón suelto aunque un rival esté hasta esto más cerca (m)
   slowShot: 11,             // un tiro más lento que esto (m/s) es «flojo»…
-  slowMiss: 0.25,           // …y se le escapa esta parte de las veces (para ~90 %)
+  slowMiss: 0.24,           // …y se le escapa esta parte de las veces
+  pointBlank: 0.3,          // un tiro a bocajarro (le llega antes de estos segundos) que no va al cuerpo casi no lo ve
+  stretchMiss: 1.9,         // cuánto le cuesta un tiro fuerte que le pasa lejos del cuerpo
+  sideStep: 0.5,            // de lado, ante un tiro, se mueve a esta parte de su velocidad
+  diveMiss: 0.75,           // y cada metro de más que ha tenido que estirarse
+  sideStepHuman: 0.3,       // tu portero, si no tocas la dirección: el resto lo pones tú
+  humanDive: 0.45,          // y si te tiras a tiempo, llega mejor: lo que cuesta estirarse se multiplica por esto
+  react: 0.18,              // segundos que tarda en leer un tiro
+  standSave: 0.95,          // un tiro a menos de esto de él (m) lo para de pie, sin tirarse
+  diveLead: 0.4,            // se tira cuando faltan estos segundos para que le llegue el balón, no antes
+  diveSpeed: 6.5,             // velocidad máxima de la estirada (m/s)
+  alertDist: 45,            // balón a menos de esto de su portería: alerta
+  tenseDist: 24,            // rival con balón encarando a menos de esto: tenso
+  // Fuera de su área juega con los pies, y cuanto más se aleja, peor: habilidad en el borde del área,
+  // la que pierde al recorrer el campo entero y la mínima.
+  feet: [0.9, 1.1, 0.35],
+  feetSteal: 3,             // y más fácil es quitársela
+  holdMax: 8,               // tu portero, con el balón en las manos: a los tantos segundos saca solo
+  pickDist: 32,             // si lo has cogido con «cambiar», lo llevas mientras el balón esté a menos de esto de tu portería
+  diveRival: 4,             // sin tiro, solo te puedes tirar si un rival con balón está a menos de esto
+  controlHold: 0.5,         // tras el peligro, sigues con el portero este tiempo antes de volver a un jugador
 };
 
 // Alrededor del campo: vallas publicitarias y, detrás, la grada (para el balón fuera de juego).
@@ -82,6 +104,8 @@ export const OUT = {
   carrySpeed: 0.95,     // y a qué ritmo vuelve con él en las manos: también corriendo
   throwHeight: 2.2,     // saque de banda: el balón por encima de la cabeza
   carryHeight: 1.0,     // llevándolo en los brazos
+  skipAfter: 0.4,       // segundos desde el pitido hasta que un botón salta la pausa (evita saltos sin querer)
+  skipFade: 0.2,        // fundido a negro al saltarla (y otro tanto de vuelta)
 };
 
 // Distancia reglamentaria en los saques: hasta que quien saca golpea, los rivales no pueden acercarse

@@ -3,7 +3,8 @@ import { FORMATIONS, MENTALITIES, PASSING } from './tactics.js';
 import { Match } from './match.js';
 import { Human } from './human.js';
 import { Renderer } from './render.js';
-import { makeInput, setupTouch, schemeLabel, KEY_ACTIONS, getKeys, setKeys, resetKeys, keyLabel, rememberLabel, getPadMap, setPadMap, resetPadMap, connectedPads, padPressed } from './input.js';
+import { makeInput, setupTouch, schemeLabel, KEY_ACTIONS, getKeys, setKeys, resetKeys, keyLabel, rememberLabel, getPadMap, setPadMap, resetPadMap, connectedPads, padPressed, mutePads } from './input.js';
+import { pollPadNav } from './padnav.js';
 import { sfx } from './sound.js';
 import { goalLogAll, goalLogCount, goalLogClear } from './goallog.js';
 import { drawIcon, frameImage, pixelBox, pixelArrow } from './icons.js';
@@ -29,6 +30,7 @@ const DEFAULTS = {
   view: 'lejana',
   dev: 'off',
   pace: 'pausado',
+  keeper: 'manual',            // tu portero: 'manual' (lo llevas tú) o 'auto' (la CPU)
   home: { name: 'Rojos', color: 0, formation: '4-4-2', mentality: 'equilibrada', passing: 'mixto' },
   away: { name: 'Azules', color: 1, formation: '4-3-3', mentality: 'equilibrada', passing: 'mixto' },
 };
@@ -78,6 +80,8 @@ $('#training-field').value = prefs.trainingField === 'small' ? 'small' : 'big';
 $('#half').value = prefs.halfMinutes;
 $('#difficulty').value = prefs.difficulty;
 $('#pace').value = prefs.pace;
+$('#keeper').value = prefs.keeper === 'auto' ? 'auto' : 'manual';
+$('#keeper').addEventListener('change', () => { prefs.keeper = $('#keeper').value; savePrefs(prefs); });
 // Efecto de pantalla: líneas de barrido por encima de todo, sin tocar el dibujo del juego
 function applyScreenFx() {
   const fx = prefs.screenFx;
@@ -421,7 +425,7 @@ function startMatch() {
   const cpuSkill = SKILL[prefs.difficulty];
   const mode = prefs.mode;
   const mk = (t, cpu) => ({
-    ...t, color: COLORS[t.color], cpu, skill: cpu ? cpuSkill : 1,
+    ...t, color: COLORS[t.color], cpu, autoKeeper: prefs.keeper === 'auto', skill: cpu ? cpuSkill : 1,
     gkColor: t.color === 3 ? '#2f6fe0' : '#f2c230',
   });
   match = new Match({
@@ -454,6 +458,7 @@ function startMatch() {
   document.body.classList.toggle('playing', true);
   document.body.classList.toggle('has-human', mode !== 'cpu');
   paused = false;
+  mutePads();
 }
 
 $('#play').addEventListener('click', startMatch);
@@ -481,12 +486,16 @@ function openPause(kind = 'pause') {
       <h3><span class="chip" style="background:${t.color.shirt}"></span>${t.name}</h3>
       <label>Formación <select data-k="formation"></select></label>
       <label>Mentalidad <select data-k="mentality"></select></label>
-      <label>Pases <select data-k="passing"></select></label>`;
+      <label>Pases <select data-k="passing"></select></label>
+      ${match.humans.some(h => h.team === t) ? '<label>Portero <select data-k="keeper"></select></label>' : ''}`;
     options(div.querySelector('[data-k=formation]'), Object.keys(FORMATIONS).map(k => [k, k]), t.formation);
     options(div.querySelector('[data-k=mentality]'), Object.entries(MENTALITIES).map(([k, v]) => [k, v.label]), t.mentality);
     options(div.querySelector('[data-k=passing]'), Object.entries(PASSING).map(([k, v]) => [k, v.label]), t.passing);
+    const gk = div.querySelector('[data-k=keeper]');
+    if (gk) options(gk, [['manual', 'Manual'], ['auto', 'Automático']], t.autoKeeper ? 'auto' : 'manual');
     div.querySelectorAll('select').forEach(s => s.addEventListener('change', () => {
       if (s.dataset.k === 'formation') t.setFormation(s.value);
+      else if (s.dataset.k === 'keeper') t.autoKeeper = s.value === 'auto';
       else t[s.dataset.k] = s.value;
     }));
     box.appendChild(div);
@@ -502,6 +511,7 @@ function openPause(kind = 'pause') {
 function closePause() {
   if (pauseKind === 'final') return toMenu();
   $('#pause').hidden = true; paused = false; last = performance.now(); document.activeElement?.blur();
+  mutePads();
   // Del descanso se sale al campo por el túnel.
   if (pauseKind === 'half' && match?.state === 'interval') match.startSecondHalf();
   pauseKind = 'pause';
@@ -513,6 +523,10 @@ function skipTunnel() {
   match.tunnelShow.skip();
   return true;
 }
+
+// Pausas de falta, banda, córner y puerta. Con jugadores, sus botones ya las saltan (Human);
+// esto es para el toque en la pantalla y para CPU contra CPU.
+function skipOut() { return !!match && !paused && match.skipOut(); }
 
 function toMenu() {
   match = null;
@@ -531,6 +545,7 @@ $('#pause-btn').addEventListener('click', () => (paused ? closePause() : openPau
 window.addEventListener('keydown', e => {
   // Espacio salta la escena del túnel (con un fundido a negro).
   if (e.code === 'Space' && match?.tunnelShow && !paused) { e.preventDefault(); skipTunnel(); return; }
+  if (e.code === 'Space' && !e.repeat) skipOut();
   if (e.code === 'Escape') {
     if (!match) return;
     if (!paused && skipTunnel()) return;
@@ -546,7 +561,8 @@ canvas.addEventListener('pointerdown', e => {
   if (skipTunnel()) return;
   // Marcador: abrir las estrategias y cambiar la tuya sin parar el partido.
   const r = canvas.getBoundingClientRect();
-  const { change } = renderer.hudTap(e.clientX - r.left, e.clientY - r.top);
+  const { change, used } = renderer.hudTap(e.clientX - r.left, e.clientY - r.top);
+  if (!used) skipOut();
   if (change) {
     if (change.key === 'formation') change.team.setFormation(change.value);
     else change.team[change.key] = change.value;
@@ -558,13 +574,41 @@ canvas.addEventListener('pointermove', e => {
   canvas.style.cursor = match && !paused && renderer.hudHover(e.clientX - r.left, e.clientY - r.top) ? 'pointer' : '';
 });
 
-// Botón Start del mando = pausa.
-let startWas = false;
+// Botón Start del mando = pausa (en el menú, «Jugar»). RASO salta la escena del túnel.
+let startWas = false, skipWas = true;
 function pollPadStart() {
-  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  const pads = connectedPads();
   const now = !assign && pads.some(g => padPressed(g, getPadMap().pausa));
-  if (now && !startWas && match) (paused ? closePause() : openPause());
+  if (now && !startWas) {
+    if (match) (paused ? closePause() : openPause());
+    else if (!$('#menu').hidden) startMatch();
+  }
   startWas = now;
+  const skip = pads.some(g => padPressed(g, getPadMap().raso));
+  if (skip && !skipWas && !paused) skipTunnel() || skipOut();
+  skipWas = skip;
+}
+
+// Mando en uso: se ocultan los botones táctiles. Vuelven en cuanto se toca la pantalla.
+function watchPad() {
+  if (document.body.classList.contains('pad-mode')) return;
+  const used = connectedPads().some(g =>
+    g.buttons.some(b => b.pressed) || [g.axes[0], g.axes[1]].some(v => Math.abs(v || 0) > 0.5));
+  if (used) document.body.classList.add('pad-mode');
+}
+window.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch') document.body.classList.remove('pad-mode');
+}, true);
+
+// Menús con el mando: el menú principal, o la pausa/descanso/final mientras está abierta.
+function padNavRoot() {
+  if (assign) return null;
+  if (match) return paused && !$('#pause').hidden ? $('#pause') : null;
+  return $('#menu').hidden ? null : $('#menu');
+}
+function padBack() {
+  if (match) return closePause();
+  if (!$('#back').hidden) showView('home');
 }
 
 // ---------- Bucle ----------
@@ -581,6 +625,8 @@ function frame(t) {
   last = t;
   pollPadStart();
   pollPadMenu();
+  watchPad();
+  pollPadNav(padNavRoot(), dt, padBack);
   if (match) {
     if (!paused && !portrait.matches) {
       // Pasos fijos para que la física sea estable.

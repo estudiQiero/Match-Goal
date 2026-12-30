@@ -105,6 +105,24 @@ function paintSpot(d, f, rgb) {
   }
 }
 
+// Dorsal al correr: se tuerce con la espalda (la mitad de arriba un píxel hacia donde se inclina) y se tiñe con el tono
+// de la camiseta que hay debajo, así no destaca tanto. El editor de sprites hace lo mismo en su vista previa (runNumber).
+const RUN_LEAN = { NE: 1, NO: -1 }, RUN_INK = 0.75;
+function paintRunNumber(d, f, n, rgb, dir) {
+  const [bx, by, bw, bh] = f.num;
+  const rows = numberRows(n), tw = rows[0].length, gh = bh >= 7 ? bh : 8, lean = RUN_LEAN[dir] || 0;
+  const ox = Math.round(bx + bw / 2 - tw / 2);
+  for (let y = 0; y < gh; y++) for (let x = 0; x < tw; x++) {
+    if (rows[Math.min(7, Math.floor(y * 8 / gh))][x] !== '#') continue;
+    const px = ox + x + (lean && (y < gh / 2) === (lean > 0) ? 1 : 0), py = by + y;
+    if (px < 0 || py < 0 || px >= f.w || py >= f.h) continue;
+    const j = py * f.w + px, p = ART.palette[f.idx[j]];
+    if (!p || p.zone !== 'shirt') continue;
+    const tone = Math.min(1, p.k + 0.08);
+    for (let c = 0; c < 3; c++) d[j * 4 + c] = Math.round(d[j * 4 + c] * (1 - RUN_INK) + rgb[c] * tone * RUN_INK);
+  }
+}
+
 const cache = new Map();
 
 // Fotograma pintado con los colores del equipo y su dorsal: { canvas, ax, ay } con los pies en (ax, ay).
@@ -128,6 +146,7 @@ export function playerSprite(kit, anim, dir, frame, number) {
   }
   if (f.num && number) {
     if (anim === 'caida') paintSpot(d, f, hex2(kit.number || '#ffffff'));
+    else if (anim === 'correr') paintRunNumber(d, f, number, hex2(kit.number || '#ffffff'), dir);
     else paintNumber(d, f, number, hex2(kit.number || '#ffffff'));
   }
   g.putImageData(img, 0, 0);

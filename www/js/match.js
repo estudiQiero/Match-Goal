@@ -1,3 +1,5 @@
+import { goalThreat } from './keeper.js';
+import { startCorner, updateCorner, placeCorner, aerialDuel, crowded } from './corner.js';
 import { PITCH, PLAYER, BALL, FATIGUE, OUT, WALLS, FIELD, setField, RESTART, KEEPER, PACE, FOUL, shotScale } from './config.js';
 import { Ball } from './ball.js';
 import { Team } from './team.js';
@@ -324,6 +326,8 @@ export class Match {
     ball.owner = null;
     ball.dead = true;
     for (const p of this.players) { p.mustPass = false; p.carrying = false; p.throwIn = false; }
+    this.corner = null;
+    if (r.kind === 'corner') startCorner(this, r.team, r.x, r.y);
     this.out = { ...r, fetcher: r.taker, phase: 'settle', t: 0, crowdT: 0, fetchT: 0 };
     this.outActors = new Set([r.taker]);
     this.state = 'out';
@@ -333,6 +337,42 @@ export class Match {
     this.show(names[r.kind], 1.5);
     this.restartName = names[r.kind];
     sfx.whistle(0.2);
+  }
+
+  // ¿Se puede saltar ahora la pausa (ir a por el balón, llevarlo al sitio…)?
+  get canSkipOut() { return this.state === 'out' && !this.outCut && this.out.t >= OUT.skipAfter; }
+
+  // Saltar la pausa: fundido a negro y, al volver, todo listo para sacar.
+  skipOut() {
+    if (!this.canSkipOut) return false;
+    this.outCut = { fade: 0, back: false, snap: false };
+    return true;
+  }
+
+  stepOutCut(dt) {
+    const s = this.outCut;
+    // Si el saque ha quedado listo él solo durante el fundido, se vuelve sin más.
+    if (this.state !== 'out') s.back = true;
+    s.fade += (s.back ? -dt : dt) / OUT.skipFade;
+    if (s.back) { if (s.fade <= 0) this.outCut = null; return; }
+    if (s.fade < 1) return;
+    s.fade = 1; s.back = true; s.snap = true;      // snap: la cámara va al balón de golpe
+    this.fastForwardOut();
+    // Se espera a que vuelva la imagen antes de poder sacar.
+    this.restartWait += OUT.skipFade;
+  }
+
+  // En negro, la pausa se juega entera de una vez: todos acaban donde habrían llegado esperando.
+  // Los avisos y las tarjetas conservan el tiempo que les quedaba, para que se vean al volver.
+  fastForwardOut() {
+    const { message, messageT } = this, cards = this.players.map(p => [p, p.cardT]);
+    for (const h of this.humans) if (h.player) { h.player.mx = h.player.my = 0; h.player.sprinting = false; }
+    this.fastForward = true;
+    for (let i = 0; i < 60 * 40 && this.state === 'out'; i++) this.update(1 / 60);
+    this.fastForward = false;
+    placeCorner(this);
+    this.message = message; this.messageT = messageT;
+    for (const [p, t] of cards) p.cardT = t;
   }
 
   // Durante la pausa: el que saca camina hacia el balón o, con él en las manos, hacia el punto del saque.
@@ -574,7 +614,9 @@ export class Match {
     p.touchCD = 0;
     // Primer control: durante un instante atrae el balón al pie, delante y hacia donde quiere ir.
     p.trapT = PLAYER.trapTime;
-    if (p.isGK || mustPass) { ball.vx = ball.vy = 0; }
+    // El portero la coge con las manos en su área; fuera, juega con los pies.
+    p.atFeet = p.isGK && !mustPass && !this.inOwnBox(p);
+    if (this.inHands(p) || mustPass) { ball.vx = ball.vy = 0; }
     ball.vz = 0;
   }
 
@@ -608,6 +650,7 @@ export class Match {
       if (show.done) this.afterTunnel();
       return;
     }
+    if (this.outCut && !this.fastForward) this.stepOutCut(dt);
     // Descanso con todos en el vestuario (menú) o partido acabado: nada se mueve.
     if (this.state === 'interval' || this.state === 'over') return;
     recordFrame(this, dt);             // registro de goles (solo en modo desarrollo)
@@ -639,7 +682,8 @@ export class Match {
       }
     }
 
-    for (const h of this.humans) h.update(this, dt);
+    updateCorner(this, dt);
+    if (!this.fastForward) for (const h of this.humans) h.update(this, dt);
     for (const t of this.teams) t.updateAI(this, dt);
     const guard = this.restartGuard;
     if (guard) this.keepRestartDistance(guard);
@@ -660,7 +704,7 @@ export class Match {
       // Cansancio, en minutos de partido (45 por parte, dure lo que dure la parte de verdad).
       const gameMin = dt * 45 / this.halfDuration;
       const wear = this.half === 2 ? FATIGUE.secondHalf : 1;
-      for (const p of this.players) p.tire(gameMin, wear);
+      for (const p of this.players) if (!p.isGK) p.tire(gameMin, wear);   // el portero no se cansa
       const owner = this.ball.owner || this.ball.lastTouch;
       if (owner) this.stats.possession[owner.team === this.home ? 0 : 1] += dt;
       this.contacts(dt);
@@ -708,10 +752,12 @@ export class Match {
       return;
     }
     if (!p) return;
+    // Si el portero sale del área con el balón en las manos, lo baja al pie y sigue como un jugador más.
+    if (this.inHands(p) && !p.carrying && !this.inOwnBox(p)) { p.atFeet = true; ball.z = 0; p.trapT = PLAYER.trapTime; }
     // El portero no suelta el balón al levantarse de una estirada.
-    const holding = p.state === 'dive' || p.state === 'jump' || (p.isGK && p.state === 'getup');
+    const holding = p.state === 'dive' || p.state === 'jump' || (this.inHands(p) && p.state === 'getup');
     if (p.state !== 'normal' && !holding) { ball.owner = null; p.hasBall = false; return; }
-    if (p.isGK || p.mustPass || p.carrying) {
+    if (this.inHands(p) || p.mustPass || p.carrying) {
       // En las manos del portero, en los brazos (llevándolo al saque), encima de la cabeza (saque
       // de banda) o en el suelo delante del pie (córner, saque de puerta, saque de centro).
       const off = p.throwIn ? 0.05 : p.carrying ? 0.35 : p.isGK ? 0.35 : 0.55;
@@ -767,7 +813,7 @@ export class Match {
     if (p.touchCD > 0 || d > PLAYER.touchReach || fwd < -0.15 || Math.abs(side) > PLAYER.touchSide) return;
     // El toque sale hacia donde quiere ir (y no exactamente hacia donde mira): así se gira con el balón.
     // Cuanto menos hábil, más largo y más torcido el toque.
-    const clumsy = Math.max(0, 1.1 - p.skill);
+    const clumsy = Math.max(0, 1.1 - p.touchSkill);
     // Se toca según la velocidad a la que quiere ir (al arrancar aún va despacio, pero acelera enseguida).
     const want = (sp + Math.max(sp, Math.min(1, ml) * p.maxSpeed * p.skill * PLAYER.dribbleSpeed)) / 2;
     const push = want * ((p.human ? PLAYER.humanTouchPush : PLAYER.touchPush) + Math.random() * (p.human ? 0.05 : 0.12) + clumsy * 0.8);
@@ -805,13 +851,14 @@ export class Match {
 
     // Robos al poseedor.
     // (Nadie puede quitarle el balón a quien va a sacar: primero tiene que golpear.)
-    if (owner && owner.stealCD <= 0 && !owner.mustPass && !(owner.isGK && !owner.mustPass)) {
+    if (owner && owner.stealCD <= 0 && !owner.mustPass && !this.inHands(owner)) {
       for (const o of owner.team.opponent.players) {
         if (o.state !== 'normal' || o.kickCD > 0) continue;
         // El portero en su área se tira a los pies y se lo queda casi seguro (uno contra uno).
         const gkBox = o.isGK && this.inOwnBox(o);
         if (dist(o.x, o.y, ball.x, ball.y) < (gkBox ? o.keeperReach.reach : 0.8)) {
-          const rate = gkBox ? KEEPER.smother * o.skill : (o.human ? 2.6 : 1.5) * o.skill;
+          const rate = (gkBox ? KEEPER.smother : o.human ? 2.6 : 1.5) * o.skill *
+            (owner.isGK ? 1 + KEEPER.feetSteal * (1 - owner.touchSkill) : 1);
           if (Math.random() < rate * dt) {
             owner.kickCD = 0.4;
             this.giveBall(o);
@@ -841,7 +888,7 @@ export class Match {
         sfx.kick(0.5);
       } else {
         for (const o of p.team.opponent.players) {
-          if (o.state === 'normal' && !(o.isGK && o === ball.owner) && dist(p.x, p.y, o.x, o.y) < 0.8) {
+          if (o.state === 'normal' && !(o === ball.owner && this.inHands(o)) && dist(p.x, p.y, o.x, o.y) < 0.8) {
             o.fall();
             p.slideHit = true;
             if (o === ball.owner) { ball.owner = null; o.hasBall = false; }
@@ -873,7 +920,7 @@ export class Match {
       // En el aire, un jugador de campo no puede controlar un balón con el pie.
       // En su área, el portero que llega al balón se impone al jugador de campo que también llega.
       const dEff = gkHands ? d - KEEPER.priority : d;
-      if (d < reach && ball.z < maxZ && dEff < bestD && (!airborne || gkHands)) { best = p; bestD = dEff; bestDist = d; }
+      if (d < reach && ball.z < maxZ && ball.z >= (gkHands ? p.keeperReach.minZ : 0) && dEff < bestD && (!airborne || gkHands)) { best = p; bestD = dEff; bestDist = d; }
 
       // Ritmo pausado: un balón a media altura, sin rivales cerca y lejos del área rival, se controla
       // (pecho, muslo) en vez de rematarlo a la primera.
@@ -891,7 +938,7 @@ export class Match {
       // Cabezazos y voleas automáticos de la IA (también saltando).
       if (!p.human && !p.isGK && (p.state === 'normal' || airborne) &&
           d < PLAYER.headReach && rel >= 0.6 && ball.z < p.headZ) {
-        this.aiAerial(p);
+        this.aiAerial(aerialDuel(this, p));
         return;
       }
       // Rebote en el cuerpo.
@@ -920,15 +967,20 @@ export class Match {
         return;
       }
       best.triedKick = ball.kickId;
-      // Balón flojo: casi siempre suyo, pero a veces se le escurre (una «cantada»).
-      if (Math.hypot(ball.vx, ball.vy) < KEEPER.slowShot && ball.lastTouch?.team !== best.team && Math.random() < KEEPER.slowMiss) {
-        best.kickCD = 1.4;           // se le ha ido y se cae: ya no llega a tiempo
-        if (best.state === 'normal') best.fall(0.8);
+      // Tiro flojo a puerta: casi siempre suyo, pero a veces se le escurre (una «cantada»).
+      if (Math.hypot(ball.vx, ball.vy) < KEEPER.slowShot && !best.human && goalThreat(best.team, this) && Math.random() < KEEPER.slowMiss) {
+        best.kickCD = 1.4;           // se le ha ido: ya no llega a tiempo
         return;
       }
       const reach = best.keeperReach.reach;
-      const stretch = bestDist / reach;
-      const reachChance = 1 - Math.max(0, stretch - 0.45) * 1.3 * Math.min(1, rel / 22);
+      // Lo que importa es a qué distancia de él pasa el balón: al cuerpo es suyo; a la punta de los dedos
+      // y fuerte, cuesta más.
+      const bs = Math.hypot(ball.vx, ball.vy);
+      const wide = bs > 1 ? Math.abs((best.x - ball.x) * ball.vy - (best.y - ball.y) * ball.vx) / bs : bestDist;
+      const stretch = Math.min(1, wide / reach);
+      const far = best.state === 'dive' ? Math.max(0, best.diveFrom - KEEPER.standSave) * (best.human ? KEEPER.humanDive : 1) : 0;
+      const late = Math.max(0, 1 - (ball.age ?? 1) / KEEPER.pointBlank) * Math.min(1, wide / 0.6);
+      const reachChance = 1 - (Math.max(0, stretch - 0.3) * KEEPER.stretchMiss + far * KEEPER.diveMiss + late * 1.2) * Math.min(1, rel / 22);
       if (Math.random() > reachChance * best.skill) return;
       const lastOwn = ball.lastTouch && ball.lastTouch.team === best.team && ball.lastTouch !== best;
       const catchChance = rel < 14 ? 0.97 : rel < 22 ? 0.7 : 0.4;
@@ -985,9 +1037,14 @@ export class Match {
     const ball = this.ball;
     const type = ball.z - p.z > 1.3 ? 'header' : 'volley';
     const play = p.team.aerialPlay(this, p, type);
-    p.kick(ball, play.dx, play.dy, play.power, type);
+    // En un córner, con un defensa encima el remate sale flojo y desviado.
+    const c = play.shot ? crowded(this, p) : 0;
+    p.kick(ball, play.dx, play.dy + (Math.random() - 0.5) * 9 * c, play.power * (1 - 0.35 * c), type);
     this.onKick(p, play.shot ? 'shot' : 'ground');
   }
+
+  // ¿Tiene el portero el balón en las manos? (No al sacar de puerta ni si lo lleva en los pies.)
+  inHands(p) { return p.isGK && p.hasBall && !p.mustPass && !p.atFeet; }
 
   inOwnBox(p) {
     const t = p.team;

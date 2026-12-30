@@ -85,7 +85,9 @@ for (const kind of ['corner', 'throw']) {
     first ??= h.player;
     if (h.player !== first) h.setPlayer(first);
     first.place(b.x + (gx > 50 ? -2 : 2), b.y + 2);
-    for (let i = 0; i < 3.5 / DT && first.yellows !== round + 1; i++) m.update(DT);
+    // Hay que quedarse a propósito: si sueltas la dirección, en un córner tu jugador se va solo a marcar.
+    for (let i = 0; i < 3.5 / DT && first.yellows !== round + 1; i++) { k2.x = i % 20 < 10 ? 0.5 : -0.5; m.update(DT); }
+    k2.x = 0;
     if (round === 0) check(first.yellows === 1 && first.card === 'yellow', `te quedas dentro 2,5 s: tarjeta amarilla (${first.yellows || 0})`);
   }
   check(first.yellows === 2 && first.card === 'red' && !m.away.players.includes(first) && m.away.players.length === n0 - 1,

@@ -160,6 +160,8 @@ body:not(.dev) .dev-only { display: none !important; }
 #touch { display: none; }
 #touch.touch { display: block; }
 body:not(.playing) #touch, body:not(.has-human) #touch { display: none; }
+/* Jugando con mando: fuera los botones táctiles (vuelven al tocar la pantalla). */
+body.pad-mode #touch { display: none; }
 
 .stick {
   position: fixed;
@@ -368,6 +370,14 @@ select {
 }
 select:focus-visible, input:focus-visible { border-image-source: var(--px-btn-hover); }
 
+/* Mando en los menús: el elemento elegido se ve como con el ratón encima; un desplegable que se
+   está cambiando (izquierda/derecha) se marca con el color de acento. */
+#menu button.pad-focus:not(.radio), #pause button.pad-focus, select.pad-focus { border-image-source: var(--px-btn-hover); }
+#menu button.primary.pad-focus, #pause button.primary.pad-focus { border-image-source: var(--px-primary-hover); }
+#menu .tile.selected.pad-focus { border-image-source: var(--px-btn-hover); }
+#menu .radio.pad-focus { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+select.pad-edit { color: var(--accent); }
+
 /* Botón de pausa: caja pixelada cuadrada en lugar del círculo. */
 #pause-btn { width: 48px; height: 48px; padding: 0; }
 
@@ -396,3 +406,63 @@ select:focus-visible, input:focus-visible { border-image-source: var(--px-btn-ho
 @media (orientation: portrait) and (pointer: coarse) {
   #rotate { display: grid; }
 }
+
+/* ---------- Pantallas bajas (móvil en horizontal) ----------
+   Todo el menú y la pausa caben sin desplazarse: iconos, letras, márgenes y botones más pequeños;
+   el modo de juego en una fila y los equipos con los campos en columnas. */
+@media (max-height: 500px) {
+  .overlay { padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); }
+  .panel { max-height: 100%; }
+  .panel.pixel-frame { --px: 2px; padding: 6px 14px 8px; width: min(700px, 100%); }
+  h1 { font-size: 26px; }
+  .menu-title { margin: 0 0 6px; text-shadow: 2px 2px 0 #6e5410, 3px 3px 0 rgba(0, 0, 0, 0.45); }
+  .view-title { font-size: 14px; margin: 0 0 6px; }
+  h2 { font-size: 16px; }
+  h3 { font-size: 13px; margin-bottom: 4px; }
+  .sub { margin-bottom: 8px; font-size: 12px; }
+
+  .tiles { gap: 8px; margin-bottom: 8px; }
+  .tiles.five { grid-template-columns: repeat(5, 1fr); }
+  .tiles.two { max-width: 420px; }
+  #view-mode .tiles.two { grid-template-columns: repeat(4, 1fr); max-width: 100%; }
+  .tile { gap: 3px; padding: 2px 2px 3px; }
+  .tile canvas { width: 32px; height: 32px; }
+  .tile img { width: 24px; height: 24px; margin: 4px; }
+  .tile span { font-size: 11px; }
+  .tile small { font-size: 9px; }
+
+  .menu-nav { margin-top: 0; }
+  .menu-nav button { width: 104px; height: 34px; gap: 6px; padding: 0 8px; }
+  .menu-nav button canvas { width: 20px; height: 20px; }
+  .menu-nav button img { width: 16px; height: 16px; }
+  #menu .menu-nav #play { font-size: 13px; }
+
+  .row { gap: 6px 8px; margin-bottom: 6px; }
+  label { font-size: 10px; gap: 1px; }
+  select, input { font-size: 11px; min-width: 88px; border-width: 5px; border-image-width: 5px; height: 26px; }
+  .teams { gap: 8px; margin-bottom: 6px; }
+  fieldset { grid-template-columns: repeat(3, 1fr); gap: 2px 6px; padding: 2px 6px 4px; }
+  fieldset select, fieldset input { min-width: 0; width: 100%; }
+  legend { font-size: 12px; padding-bottom: 0; }
+
+  .radio-box { margin-bottom: 4px; }
+  .radio-title { font-size: 11px; margin-bottom: 2px; }
+  .radios { gap: 0 10px; }
+  #menu .radio { font-size: 11px; padding: 1px 4px; gap: 4px; }
+  #menu .radio canvas { width: 18px; height: 18px; }
+
+  .pad-box { margin-bottom: 6px; padding: 2px 6px; }
+  .pad-status { font-size: 10px; margin-bottom: 4px; }
+  .pad-prompt { font-size: 11px; margin-top: 4px; }
+  #menu .pad-box button, .pad-box button { font-size: 11px; padding: 0 6px; }
+  .buttons { gap: 6px; }
+  .help { font-size: 10px; margin-bottom: 4px; columns: 2; column-gap: 16px; }
+  .help p { margin: 1px 0; break-inside: avoid; }
+
+  #pause .buttons button { font-size: 12px; }
+  .team-tactic { gap: 2px 8px; padding: 4px 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; min-width: 0; flex: 1; }
+  .team-tactic select { min-width: 0; width: 100%; }
+  .team-tactic h3 { grid-column: 1 / -1; }
+}
+/* En el móvil no hay teclado: la ayuda larga de teclas sobra. */
+@media (max-height: 500px) and (pointer: coarse) { #help { display: none; } }

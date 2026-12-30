@@ -1,6 +1,8 @@
 import { PITCH, PLAYER, FIELD, shotScale } from './config.js';
 import { FORMATIONS, MENTALITIES, PASSING } from './tactics.js';
 import { Player } from './player.js';
+import { keeperAI, KEEPER_BOX } from './keeper.js';
+import { cornerMove, cornerCross } from './corner.js';
 
 const CY = PITCH.width / 2;
 // Líneas y porterías del campo en juego (el grande o el de entrenamiento, centrado en el estadio).
@@ -10,17 +12,6 @@ const MARK_ZONE = 14;     // un jugador marca a un rival que esté a menos de es
 const TIRED_PENALTY = 8;  // metros «de más» para ir a presionar que cuenta un jugador agotado
 const HUMAN_PRESS = 12;   // si tú estás a menos de esto del rival con balón, la IA te deja presionarle a ti
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
-// El portero en su área se impone a los jugadores de campo.
-export const KEEPER_BOX = {
-  looseSpeed: 9,      // un balón suelto en el área más lento que esto (m/s) es del portero…
-  looseRange: 16,     // …si está a menos de esto de él
-  fastRunner: 5.5,    // …salvo que un rival vaya a por él a más de esto (m/s) y llegue antes
-  oneOnOne: 12,       // rival solo con balón en el área a menos de esto de la portería: va a por el balón
-  approach: 12,       // rival solo a menos de esto fuera del área: le sale al paso…
-  gap: 4,             // …quedándose a esto de él (y siempre dentro del área)
-  cover: 5,           // un defensa a menos de esto del rival, y entre él y la portería, le encara
-};
-
 export class Team {
   constructor(cfg, dir) {
     this.name = cfg.name;
@@ -33,6 +24,8 @@ export class Team {
     this.score = 0;
     this.skill = cfg.skill ?? 1;
     this.cpu = cfg.cpu ?? true;
+    // En un equipo con jugador humano: ¿el portero lo lleva él (manual) o la CPU (automático)?
+    this.autoKeeper = cfg.autoKeeper ?? false;
     // Estrategia de «pressing» (aún sin opción en el menú): un segundo jugador presiona al rival
     // con balón, a cambio de más desgaste.
     this.pressing = cfg.pressing ?? false;
@@ -151,7 +144,7 @@ export class Team {
     let firstChaser = null;          // el que presiona y entra al balón
     let secondPresser = null;        // con pressing, el segundo que también presiona
     let contain = null;              // el que cierra el camino a portería mientras presionas tú
-    const keeperHolds = owner && owner.isGK && !owner.mustPass;
+    const keeperHolds = owner && match.inHands(owner);
     // Cerca de la propia portería se defiende entre dos: uno al balón y otro tapando el tiro.
     const danger = owner && owner.team !== this && this.progress(ball.x) < 0.3;
     if (!restart && owner?.team !== this && !keeperHolds) {
@@ -186,7 +179,7 @@ export class Team {
     //  - El resto, si un rival le tapa la línea de pase, se mueve unos metros hasta tenerla libre.
     const supports = new Map();      // jugador → lado (-1 / 1)
     let runner = null;
-    const ownerFree = owner && owner.team === this && !owner.isGK && !restart;
+    const ownerFree = owner && owner.team === this && !match.inHands(owner) && !restart;
     if (ownerFree) {
       const free = q => q !== owner && !q.isGK && !q.human && !chasers.has(q) && q.state === 'normal';
       const byOwner = this.players.filter(free).sort((a, b) => dist(a.x, a.y, owner.x, owner.y) - dist(b.x, b.y, owner.x, owner.y));
@@ -245,9 +238,13 @@ export class Team {
 
     for (const p of this.players) {
       if (p.human || p.state !== 'normal') continue;
-      if (p === match.restartTaker || match.outActors?.has(p)) { p.mx = p.my = 0; continue; }
+      if (p === match.restartTaker || match.outActors?.has(p)) { p.mx = p.my = 0; p.look = null; if (!(p.isGK && match.state === 'play')) continue; }
       if (p.isGK) { this.keeperAI(match, p, dt); continue; }
       if (owner === p) { this.carrierAI(match, p, dt); continue; }
+      // Córner: cada uno a su sitio o con su marca (salvo quien va a por un balón suelto a ras de suelo,
+      // o al que lo lleva).
+      p.sprinting = false;
+      if (match.corner && !(match.corner.kicked && !match.corner.drop && chasers.has(p)) && cornerMove(match, p)) continue;
 
       if (chasers.has(p)) {
         const t = owner ? 0.2 : clamp(dist(p.x, p.y, ball.x, ball.y) / 8, 0, 0.8);
@@ -394,6 +391,12 @@ export class Team {
       if (p.mustPass && match.restartWait > 0) return;
       // Penalti: chuta.
       if (p.mustPass && match.restartKind === 'penalty') return this.shoot(match, p);
+      // Córner: espera a que lleguen los suyos y la cuelga al área.
+      if (p.mustPass && match.restartKind === 'corner') {
+        const at = cornerCross(match, p);
+        if (at === null) return;
+        if (at) { p.passTo(ball, at.x, at.y, true); match.onKick(p, 'loft'); return; }
+      }
 
       // Decide con criterio, por este orden:
       //  1. Tiro: a distancia, con ángulo y sin un rival tapando la línea.
@@ -607,12 +610,14 @@ export class Team {
       const score = Math.min(free, 8) / 8 + gain / 20 - d / 40;
       if (!best || score > best.score) best = { tx, ty, d, score };
     }
-    if (best) {
+    if (best && match.corner?.def !== this) {
       const power = type === 'header' ? clamp((best.d - 4) / 13, 0, 1) : clamp((best.d - 6) / 22, 0, 1);
       return { dx: best.tx - p.x, dy: best.ty - p.y, power, shot: false };
     }
     // Despeje: hacia delante y a la banda de su lado (nunca cruzado delante de su portería).
     const side = p.y < CY ? -1 : 1;
+    // Defendiendo un córner: lejos y hacia la banda, fuera del alcance de los que esperan en la frontal.
+    if (match.corner?.def === this) return { dx: this.dir * 11, dy: side * (10 + Math.random() * 5), power: 1.4, shot: false };
     return { dx: this.dir * 12, dy: side * (6 + Math.random() * 4), power: myProg < 0.4 ? 1 : 0.75, shot: false };
   }
 
@@ -623,102 +628,10 @@ export class Team {
       dist(q.x, q.y, o.x, o.y) < KEEPER_BOX.cover && this.progress(q.x) <= po + 1 / F.length);
   }
 
-  // El punto más cercano dentro del área propia (el portero no sale de ella al encarar).
-  keepInBox(x, y) {
-    const d = clamp((x - this.ownGoalX) * this.dir, 0.5, F.boxDepth - 0.6);
-    return { x: this.ownGoalX + this.dir * d, y: clamp(y, CY - F.boxWidth / 2 + 0.6, CY + F.boxWidth / 2 - 0.6) };
-  }
-
-  // El portero corre a por el balón a toda velocidad.
-  keeperRush(k, x, y) {
-    const dx = x - k.x, dy = y - k.y, d = Math.hypot(dx, dy) || 1;
-    k.mx = dx / d; k.my = dy / d;
-    k.sprinting = true;
-    k.faceTo(x, y);
-  }
-
+  // Portero (ver keeper.js). El de un equipo con jugador humano se coloca solo, pero no se tira
+  // (salvo con el portero en automático).
   keeperAI(match, k, dt) {
-    const ball = match.ball;
-    k.sprinting = false;
-    const gx = this.ownGoalX;
-    const dir = this.dir;
-
-    if (ball.owner === k) {
-      // Saca de mano tras un momento.
-      k.holdT = (k.holdT || 0) + dt;
-      k.mx = k.my = 0;
-      if (k.holdT > 1.2) {
-        k.holdT = 0;
-        const pass = this.bestPass(match, k, 99);
-        if (pass && Math.random() < 0.6) {
-          k.passTo(ball, pass.x, pass.y, pass.lofted);
-        } else {
-          k.passTo(ball, this.xFromProgress(0.6), CY + (Math.random() - 0.5) * Math.min(36, F.width * 0.7), true);
-        }
-        ball.z = 1;
-        match.onKick(k, 'loft');
-      }
-      return;
-    }
-
-    const bd = dist(ball.x, ball.y, gx, CY);
-    let tx = gx + dir * clamp(1 + bd * 0.05, 1, 4.5);
-    let ty = CY + clamp((ball.y - CY) * 0.45, -3.4, 3.4);
-
-    // ¿Viene un tiro?
-    // Tiempo de reacción: tarda un instante en leer el tiro.
-    const towards = ball.vx * dir < -4 && ball.age > 0.12 / k.skill;
-    if (towards && !ball.owner) {
-      const t = (k.x - ball.x) / ball.vx;
-      if (t > 0 && t < 1.6) {
-        const py = ball.y + ball.vy * t;
-        if (Math.abs(py - CY) < F.goalWidth / 2 + 1.5) {
-          ty = py;
-          if (Math.abs(py - k.y) > 1.1 && t < 0.6 && k.state === 'normal') {
-            k.dive(Math.sign(py - k.y), clamp(Math.abs(py - k.y) / Math.max(t, 0.15), 3, 9));
-            return;
-          }
-        }
-      }
-    }
-
-    // En su área manda el portero (ver KEEPER_BOX).
-    const inBox = this.progress(ball.x) < F.boxDepth / F.length && Math.abs(ball.y - CY) < F.boxWidth / 2;
-    // Balón suelto y flojo en el área: es suyo y sale a por él, salvo que un rival vaya ya lanzado
-    // a por el balón y llegue antes.
-    const bSpeed = Math.hypot(ball.vx, ball.vy);
-    if (!ball.owner && inBox && ball.z < 1.5 && bSpeed < KEEPER_BOX.looseSpeed) {
-      const myD = dist(k.x, k.y, ball.x, ball.y);
-      const myT = myD / (PLAYER.speed * 1.1);
-      const beaten = this.opponent.players.some(o => {
-        if (o.state !== 'normal') return false;
-        const od = dist(o.x, o.y, ball.x, ball.y);
-        const ov = Math.hypot(o.vx, o.vy);
-        const toward = od > 0.01 ? ((ball.x - o.x) * o.vx + (ball.y - o.y) * o.vy) / (od * (ov || 1)) : 1;
-        const fast = ov > KEEPER_BOX.fastRunner && toward > 0.8;
-        return fast && od / ov < myT - 0.15;
-      });
-      if (!beaten && myD < KEEPER_BOX.looseRange) return this.keeperRush(k, ball.x, ball.y);
-    }
-    // Un rival se acerca solo con el balón (sin defensas que le encaren): el portero le sale al paso
-    // por la línea entre el balón y el centro de la portería, sin salir del área. Cuanto más se
-    // acerca, más portería tapa. Si ya está cerca dentro del área, va a por el balón (uno contra uno;
-    // en el área, si llega, se lo queda: ver match.js). Con defensas encarándole, se queda en su sitio.
-    const owner = ball.owner;
-    if (owner && owner.team === this.opponent && this.strikerAlone(owner)) {
-      const od = dist(ball.x, ball.y, gx, CY);
-      if (inBox && od < KEEPER_BOX.oneOnOne) {
-        const p = this.keepInBox(ball.x, ball.y);
-        return this.keeperRush(k, p.x, p.y);
-      }
-      if (od < F.boxDepth + KEEPER_BOX.approach) {
-        const out = Math.max(1, od - KEEPER_BOX.gap);
-        const p = this.keepInBox(gx + (ball.x - gx) / od * out, CY + (ball.y - CY) / od * out);
-        tx = p.x; ty = p.y;
-      }
-    }
-    k.moveTo(tx, ty, 1, 0.15);
-    if (Math.hypot(k.mx, k.my) < 0.05) k.faceTo(ball.x, ball.y);
+    keeperAI(this, match, k, dt, !this.autoKeeper && match.humans.some(h => h.team === this));
   }
 }
 

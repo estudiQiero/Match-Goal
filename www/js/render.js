@@ -110,6 +110,21 @@ const BENCH_ZONE = 7.5;
 // Y por detrás de la banda lejana, la franja de la grada (el público, más adelante).
 const STAND_ZONE = 10;
 
+// Fotogramas de la entrada. Llega corriendo, así que se saltan los dos primeros (de pie, parado).
+// `down`: se lanza y se queda deslizando en el último. `up`: sigue un momento en el suelo y se levanta.
+// De frente (S) el dibujo trae su propia forma de levantarse; en las demás se vuelve por donde se bajó.
+const TACKLE = { down: [2, 3, 4, 5, 6], up: [7, 8, 8, 7, 5, 4, 3, 1, 0] };
+const TACKLE_S = { down: [2, 3, 4], up: [4, 4, 4, 5, 5, 6, 7, 8] };
+function tackleFrame(p, dir) {
+  const seq = dir === 'S' ? TACKLE_S : TACKLE;
+  if (p.state === 'slide') {
+    const t = PLAYER.slideTime - p.stateT;
+    return seq.down[Math.min(seq.down.length - 1, Math.max(0, Math.floor(t * (ANIM_FPS.entrada || 20))))];
+  }
+  const t = 1 - Math.max(0, p.stateT) / (p.getUpTime || 1);
+  return seq.up[Math.min(seq.up.length - 1, Math.floor(t * seq.up.length))];
+}
+
 // Cámara en perspectiva: elevada, desde la banda cercana, mirando hacia la banda lejana.
 // Las líneas convergen, los jugadores lejanos se ven más pequeños
 // y las porterías se ven de lado, con la red.
@@ -183,7 +198,7 @@ export class Renderer {
     const show = ts && !ts.done && !ts.cut && !ts.toCenter;
     const center = ts && !ts.cut && ts.toCenter;
     // Escena saltada (en negro): la cámara vuelve al balón de golpe.
-    if (match.tunnelShow?.cut) { this.camX = b.x; this.camY = b.y; }
+    if (match.tunnelShow?.cut || match.outCut?.snap) { this.camX = b.x; this.camY = b.y; }
     const top = (this.hudBase ?? 30) + 4;
     const tunnelY = show ? this.camYToSee(TUNNEL_BACK - 3, top) : 0;
     // La salida del vestuario empieza ya mirando al túnel (viene de un menú, no hay nada que seguir).
@@ -284,8 +299,8 @@ export class Renderer {
 
     for (const h of humans) { const line = show && h.previewLine?.(match); if (line) this.trajectoryLine(line); }
     for (const h of humans) if (show && h.player && !h.player.hidden && h.player.y < near) this.humanMarker(h);
-    // Fundido a negro al saltar la escena del túnel.
-    const fade = match.tunnelShow?.fade || 0;
+    // Fundido a negro al saltar la escena del túnel o la pausa de un saque.
+    const fade = match.tunnelShow?.fade || match.outCut?.fade || 0;
     if (fade > 0) { c.fillStyle = `rgba(0,0,0,${fade})`; c.fillRect(0, 0, this.w, this.h); }
     PIXEL = this.hudPx;            // flechas del borde y marcador, con su propio tamaño de píxel
     this.edgeDots(match);
@@ -789,13 +804,18 @@ export class Renderer {
     const speed = Math.hypot(p.vx, p.vy);
     const moving = p.state === 'normal' && speed > 0.6;
     let anim = 'quieto', bob = 0;
+    // Portero quieto: su postura según el peligro, en cuanto existan esos dibujos en los sprites.
+    const pose = p.isGK && { alerta: 'portero-alerta', tenso: 'portero-tenso' }[p.stance];
+    if (pose && !moving && hasAnim(pose)) anim = pose;
     if (moving && hasAnim('andar') && speed < WALK_MAX) anim = 'andar';
     else if (moving && hasAnim('correr')) anim = 'correr';
     else if (moving) bob = Math.floor(p.anim / 0.95) % 2;
     // Caída (y levantarse, que es la misma animación al revés).
     const falling = hasAnim('caida') && (p.state === 'fallen' || (p.state === 'getup' && p.getUpFrom === 'fallen'));
-    // Entrada y estirada: aún sin dibujo propio, se gira el de lado.
-    const tilted = !falling && (p.state === 'slide' || p.state === 'fallen' || p.state === 'dive' || p.state === 'getup');
+    // Entrada al rival (y levantarse después), con su dibujo en las 8 direcciones.
+    const tackling = hasAnim('entrada') && (p.state === 'slide' || (p.state === 'getup' && p.getUpFrom === 'slide'));
+    // Estirada: aún sin dibujo propio, se gira el de lado.
+    const tilted = !falling && !tackling && (p.state === 'slide' || p.state === 'fallen' || p.state === 'dive' || p.state === 'getup');
     const face = p.fx >= 0 ? 1 : -1;
     let dir, mirror, frame;
     if (falling) {
@@ -810,10 +830,14 @@ export class Renderer {
         const t = 1 - Math.max(0, p.stateT) / (p.getUpTime || 1);
         frame = t < 0.3 ? n - 1 : Math.max(0, n - 1 - Math.floor((t - 0.3) / 0.7 * n));
       }
+    } else if (tackling) {
+      anim = 'entrada';
+      ({ dir, mirror } = pickDir(anim, p.fx, p.fy));
+      frame = tackleFrame(p, dir);
     } else {
       ({ dir, mirror } = tilted ? pickDir(anim, face, 0) : pickDir(anim, p.fx, p.fy));
-      frame = anim === 'quieto'
-        ? Math.floor(performance.now() / 1000 * (ANIM_FPS.quieto || 2) + (p.index || 0) * 0.37)
+      frame = !moving
+        ? Math.floor(performance.now() / 1000 * (ANIM_FPS[anim] || 2) + (p.index || 0) * 0.37)
         : Math.floor(p.anim / 1.6 / STRIDE[anim] * frameCount(anim, dir));
     }
     const spr = playerSprite(p.kit || kitFor(p.team, p.isGK), anim, dir, frame, p.number);
@@ -830,7 +854,7 @@ export class Renderer {
     if (flag?.behind) drawFlag(c, bx, by, flag, light);
     c.save();
     c.translate(bx, by);
-    if (falling) { /* dibujo propio */ }
+    if (falling || tackling) { /* dibujo propio */ }
     else if (p.state === 'slide') c.rotate(-face * 1.2);
     else if (p.state === 'fallen') c.rotate(face * 1.45);
     else if (p.state === 'dive') { c.translate(0, -0.5 * u); c.rotate((p.vy > 0 ? 1 : -1) * face * 1.3); }
@@ -864,12 +888,15 @@ export class Renderer {
       const dots = FATIGUE_DOTS[p.fatigueLevel];
       const S = 2, G = 1, w = (3 * S + 2 * G) * PIXEL;
       const bx = snap(x - w / 2), by = snap(y - lift - (SPRITE_H + 3 + S) * PIXEL);
+      // (El portero no se cansa: no los lleva.)
       c.fillStyle = 'rgba(0,0,0,0.45)';
-      c.fillRect(bx - PIXEL, by - PIXEL, w + 2 * PIXEL, (S + 2) * PIXEL);
-      for (let i = 0; i < 3; i++) {
+      if (!p.isGK) c.fillRect(bx - PIXEL, by - PIXEL, w + 2 * PIXEL, (S + 2) * PIXEL);
+      for (let i = 0; i < 3 && !p.isGK; i++) {
         c.fillStyle = FATIGUE_COLORS[dots[i]];
         c.fillRect(bx + i * (S + G) * PIXEL, by, S * PIXEL, S * PIXEL);
       }
+      // La base de la tarjeta, a ras de la del recuadro de los puntos.
+      if (isBooked(p)) bookedCard(c, bx + w + 2 * PIXEL, by + (S + 1 - CARD_H) * PIXEL);
     }
   }
 
@@ -999,14 +1026,24 @@ export class Renderer {
     const c = this.ctx, p = h.player;
     const [x, y] = this.P(p.x, p.y);
 
+    // Tu portero: un punto verde gordo encima de la cabeza, para que se vea que ahora lo llevas tú.
+    // (En el suelo o estirándose, el punto baja con él.) El medidor, solo si tiene el balón.
+    let up = 0;
+    if (p.isGK) {
+      const low = p.state === 'dive' || p.state === 'getup' || p.state === 'fallen';
+      const z = Math.round((p.z || 0) * this.s0 / PIXEL) * PIXEL;
+      edgedDisc(c, x, y - z - ((low ? SPRITE_H * 0.55 : SPRITE_H) + 8) * PIXEL, 9, KEEPER_DOT, KEEPER_DOT_EDGE);
+      if (!p.hasBall) return;
+      up = 12;
+    }
 
     // Medidor: 8 rayitas verticales que se encienden de izquierda a derecha (flojo → fuerte).
     // En automático va y viene solo; manteniendo el botón lo cargas tú y se subraya en blanco.
     const m = h.meter;
-    const N = 8, TW = 1, GAP = 1, TH = 5;                 // en píxeles de dibujo
+    const N = 8, TW = 1, GAP = 1, TH = 7;                 // en píxeles de dibujo
     const w = (N * TW + (N - 1) * GAP) * PIXEL;
     const lift = Math.round((p.z || 0) * this.s0 / PIXEL) * PIXEL;
-    const bx = snap(x - w / 2), by = snap(y - lift - (SPRITE_H + 4 + TH) * PIXEL);
+    const bx = snap(x - w / 2), by = snap(y - lift - (SPRITE_H + 4 + TH + up) * PIXEL);
     let lit = Math.round(m.value * N);
     if (m.value > 0.02) lit = Math.max(1, lit);
     for (let i = 0; i < N; i++) {
@@ -1018,22 +1055,18 @@ export class Renderer {
       c.fillRect(bx, by + (TH + 1) * PIXEL, w, PIXEL);
     }
 
+    // Amonestado: su tarjeta, pegada a la derecha del medidor y centrada con él.
+    const booked = isBooked(p);
+    if (booked) bookedCard(c, bx + w + PIXEL, by + Math.floor((TH - CARD_H) / 2) * PIXEL);
+
     // En posición de chutar a puerta (cerca y encarando la portería): un círculo rojo de píxeles,
-    // como la línea del chut, a la derecha del medidor. Se apaga en cuanto sale del ángulo o de la
+    // como la línea del chut, a la derecha del medidor (y de la tarjeta, si la lleva). Se apaga en
+    // cuanto sale del ángulo o de la
     // distancia de tiro (o sigue encendido mientras espera un chut ya pulsado).
     if (h.canShoot || h.press?.shot || h.queued?.shot) {
-      const S = 5;                                        // diámetro en píxeles de dibujo (como el alto del medidor)
-      const cx = bx + w + 2 * PIXEL + (S * PIXEL) / 2, cy = by + (TH * PIXEL) / 2;
-      // Disco de píxeles: ancho de cada fila (5 → 3·5·5·5·3; con el borde, 7 → 3·5·7·7·7·5·3).
-      const ROWS = { 5: [3, 5, 5, 5, 3], 7: [3, 5, 7, 7, 7, 5, 3] };
-      const disc = (d, color) => {
-        c.fillStyle = color;
-        ROWS[d].forEach((n, j) => {
-          c.fillRect(snap(cx - (n * PIXEL) / 2), snap(cy - (d * PIXEL) / 2) + j * PIXEL, n * PIXEL, PIXEL);
-        });
-      };
-      disc(S + 2, 'rgb(22,62,26)');
-      disc(S, 'rgb(255,59,48)');
+      const S = 5;                                        // diámetro en píxeles de dibujo (centrado con el medidor)
+      const cx = bx + w + (2 + (booked ? CARD_W + 1 : 0)) * PIXEL + (S * PIXEL) / 2, cy = by + (TH * PIXEL) / 2;
+      edgedDisc(c, cx, cy, S, 'rgb(255,59,48)', 'rgb(22,62,26)');
     }
   }
 
@@ -1090,13 +1123,59 @@ export class Renderer {
     c.restore();
   }
 
+  // Radar: referencia de a quién puedes pasar entre los que no se ven.
+  //  - Tu equipo: hasta 3 flechas con dorsal, para los compañeros más cercanos a ti (la primera, grande).
+  //    Cada compañero que ya se ve en pantalla quita una, empezando por la grande; con 3 a la vista,
+  //    solo puntos. El resto de compañeros, puntos pequeños.
+  //  - El rival: solo puntos, y grande el del más cercano a ti.
+  // Con dos personas en equipos distintos, los dos equipos llevan flechas. Sin nadie jugando,
+  // «tu equipo» es el que tiene (o tuvo el último) el balón.
+  // Rellena d.role: 'big' | 'small' (flechas), 'near' | 'dot' (puntos) o 'me' (el jugador que manejas).
+  radarRoles(match, dots, seen) {
+    const mem = this.radar ??= { arrows: new Set(), near: new Set(), team: null };
+    const humans = match.humans || [];
+    if (match.ball.owner) mem.team = match.ball.owner.team;
+    const mine = new Set(humans.map(h => h.team));
+    if (!mine.size) mine.add(mem.team || match.home);
+    const STICKY = 2;                             // metros de ventaja del que ya estaba elegido, para que no parpadee
+    const arrows = new Set(), near = new Set();
+    for (const team of [match.home, match.away]) {
+      const own = mine.has(team);
+      // Desde quién se mide: tu jugador; sin nadie jugando, el que lleva el balón.
+      const h = humans.filter(x => x.player && x.team === team);
+      const me = (h.find(x => x.player === match.ball.owner) || h[0])?.player;
+      const ref = me || (!own && humans.find(x => x.player)?.player) || match.ball.owner || match.ball;
+      const prev = own ? mem.arrows : mem.near;
+      const dist = d => Math.hypot(d.p.x - ref.x, d.p.y - ref.y) - (prev.has(d.p) ? STICKY : 0);
+      const list = [];
+      for (const d of dots) {
+        if (d.p.team !== team) continue;
+        d.role = d.p.human ? 'me' : 'dot';
+        // El que ya asoma cuenta como visible: su indicador se queda como estaba mientras se funde.
+        if (!d.p.human && d.p !== ref && !seen.has(d.p)) list.push(d);
+      }
+      list.sort((a, z) => dist(a) - dist(z));
+      if (own) {
+        let visible = 0;
+        for (const p of seen) if (p.team === team && p !== ref && !p.human) visible++;
+        const roles = ['big', 'small', 'small'].slice(visible);
+        roles.forEach((role, i) => { if (list[i]) { list[i].role = role; arrows.add(list[i].p); } });
+      } else if (list[0]) { list[0].role = 'near'; near.add(list[0].p); }
+    }
+    mem.arrows = arrows; mem.near = near;
+  }
+
   edgeDots(match) {
     const c = this.ctx;
-    const APPROACH = 25;                          // metros fuera de pantalla a los que el triángulo empieza a acercarse
-    const MIN_N = 6, MAX_N = 14;                  // tamaño en píxeles de dibujo: lejos / a punto de entrar
+    const APPROACH = 25;                          // metros fuera de pantalla a los que el indicador empieza a acercarse
+    // Tamaño en píxeles de dibujo y separación mínima del borde (0 pegado, 1 lo más adentro) de cada tipo.
+    const SIZE = { big: 16, small: 10, me: 10, near: 8, dot: 4 };
+    const IN = { big: 0.7, small: 0.4, me: 0.4, near: 0.2, dot: 0 };
+    const LABEL = 9 * PIXEL;                      // alto que ocupa el dorsal con su hueco
     const EDGE = 4 * PIXEL, INSET = 34 * PIXEL;   // separación del borde: lejos / a punto de entrar (hacia tu jugador)
     const GROW = 0.7;                             // curva: < 1 hace crecer antes a las de distancia media
     const dots = [];
+    const seen = new Set(), wasSeen = this.radarSeen;   // jugadores que ya se ven en pantalla
     for (const p of match.players) {
       if (p.hidden || this.inShow) continue;            // en la escena del túnel, sin flechas
       const [sx, sy, k] = this.P(p.x, Math.min(p.y, this.nearY), PLAYER.height / 2);
@@ -1110,19 +1189,32 @@ export class Renderer {
       // El borde por el que más fuera está; si el sprite ya está entero dentro, no hay triángulo.
       let [side, off, span] = sides[0];
       for (const s of sides) if (s[1] / s[2] > off / span) [side, off, span] = s;
+      // Se da por visible con medio cuerpo dentro (y deja de estarlo cuando apenas asoma).
+      if (off <= -span * (wasSeen?.has(p) ? 0.2 : 0.5)) seen.add(p);
       if (off <= -span) continue;
       const t = off > 0 ? Math.max(0, Math.min(1, 1 - off / k / APPROACH)) : 1;   // 0 lejos, 1 a punto de entrar
       const fade = off > 0 ? 0 : Math.min(1, -off / span);                         // 0 → 1 mientras asoma
       dots.push({ p, side, sx, sy, t, fade });
     }
-    dots.sort((a, z) => a.t - z.t);               // los cercanos (grandes) encima
+    this.radarSeen = seen;
+    this.radarRoles(match, dots, seen);
+    dots.sort((a, z) => SIZE[a.role] - SIZE[z.role]);   // los grandes encima
+    // Los cambios de tamaño son graduales.
+    const now = performance.now(), ease = 1 - Math.exp(-Math.min(100, now - (this.radarT ?? now)) / 90);
+    this.radarT = now;
+    const sizes = this.radarN ??= new WeakMap();
     const hud = this.hudBox;
     // 1) Tamaño y sitio de cada flecha junto a su borde.
     for (const d of dots) {
       const g = Math.pow(d.t, GROW);
-      d.n = Math.round(MIN_N + (MAX_N - MIN_N) * g);
+      const was = sizes.get(d.p) || { n: SIZE[d.role], in: IN[d.role] };
+      const cur = { n: was.n + (SIZE[d.role] - was.n) * ease, in: was.in + (IN[d.role] - was.in) * ease };
+      sizes.set(d.p, cur);
+      d.arrow = d.role === 'big' || d.role === 'small' || d.role === 'me';
+      d.label = d.role === 'big' || d.role === 'small' ? String(d.p.number) : '';
+      d.n = Math.round(cur.n);
       d.r = d.n * PIXEL / 2;
-      const inset = EDGE + (INSET - EDGE) * g;
+      const inset = EDGE + (INSET - EDGE) * Math.max(g, cur.in);
       if (d.side === 'L') { d.ex = inset + d.r; d.ey = d.sy; }
       else if (d.side === 'R') { d.ex = this.w - inset - d.r; d.ey = d.sy; }
       else if (d.side === 'B') { d.ex = d.sx; d.ey = this.h - inset - d.r; }
@@ -1143,11 +1235,11 @@ export class Renderer {
       for (let i = 0; i < dots.length; i++) for (let j = i + 1; j < dots.length; j++) {
         const a = dots[i], z = dots[j];
         if (a.side !== z.side) continue;
-        const need = a.r + z.r + SEP;
-        if (Math.abs(a.ex - z.ex) >= need || Math.abs(a.ey - z.ey) >= need) continue;
+        const needX = a.r + z.r + SEP, needY = needX + (a.label || z.label ? LABEL : 0);
+        if (Math.abs(a.ex - z.ex) >= needX || Math.abs(a.ey - z.ey) >= needY) continue;
         const vertical = a.side === 'L' || a.side === 'R';
         const ka = vertical ? 'ey' : 'ex';
-        const gap = need - Math.abs(a[ka] - z[ka]);
+        const gap = (vertical ? needY : needX) - Math.abs(a[ka] - z[ka]);
         const dir = a[ka] < z[ka] || (a[ka] === z[ka] && i < j) ? -1 : 1;
         a[ka] += dir * gap / 2; z[ka] -= dir * gap / 2;
         clampAlong(a); clampAlong(z);
@@ -1158,7 +1250,7 @@ export class Renderer {
     // Arriba, la que cae bajo el marcador se coloca por debajo de él.
     for (const d of dots) if (d.side === 'T' && hud && d.ex + d.r > hud.x0 && d.ex - d.r < hud.x1) d.ey += hud.bottom;
     // 3) Dibujo: contorno del color de la camiseta más claro, para que resalte del césped.
-    for (const { p, sx, sy, fade, n, r, ex, ey } of dots) {
+    for (const { p, sx, sy, fade, n, r, ex, ey, arrow, label } of dots) {
       // Al asomar, se desliza hacia el jugador.
       const x = snap(ex + (sx - ex) * fade - r);
       const y = snap(ey + (sy - ey) * fade - r);
@@ -1166,9 +1258,21 @@ export class Renderer {
       // Dirección en pantalla hacia la que mira (la profundidad se ve acortada por la inclinación).
       const dx = p.fx, dy = p.fy * this.st;
       const shirt = p.team.color.shirt;
+      if (!arrow) {
+        pixelDisc(c, x, y, n, lighten(shirt, 0.5), 1);
+        pixelDisc(c, x, y, n, shirt, 0);
+        continue;
+      }
       if (p.human) pixelTriangle(c, x, y, n, dx, dy, HUMAN_COLORS[p.human.id] || '#ffd23f', 2, true);
       pixelTriangle(c, x, y, n, dx, dy, lighten(shirt, 0.5), 1, true);
       pixelTriangle(c, x, y, n, dx, dy, shirt, 0);
+      if (!label) continue;
+      // Dorsal encima de la flecha (debajo si arriba no cabe o lo taparía el marcador).
+      const lx = x + r, above = y - 6 * PIXEL;
+      const top = hud && lx + 7 * PIXEL > hud.x0 && lx - 7 * PIXEL < hud.x1 ? hud.bottom : 0;
+      const ly = above - 5 * PIXEL >= top ? above : y + 2 * r + 6 * PIXEL;
+      for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) drawPixelText(c, label, lx + ox * PIXEL, ly + oy * PIXEL, PIXEL, '#16341a', false, 'pixel');
+      drawPixelText(c, label, lx, ly, PIXEL, '#fff', false, 'pixel');
     }
     c.globalAlpha = 1;
   }
@@ -1258,17 +1362,13 @@ export class Renderer {
     // Zona que ocupa el marcador: los triángulos de arriba se ponen por debajo (ver edgeDots).
     this.hudBox = { x0, x1: this.w, bottom };
 
-    // Te toca sacar: aviso fijo hasta que golpees (si no, parece que el juego se ha parado).
+    // Te toca sacar: el nombre del saque, fijo hasta que golpees (si no, parece que el juego se ha
+    // parado). Sin instrucciones debajo: taparían el medidor de fuerza de quien saca.
     const taker = humans.find(h => h.mustTakeRestart);
     if (taker && match.messageT <= 0 && match.state !== 'goal') {
-      const lines = [match.restartName || 'Saque', 'pulsa raso o alto para sacar'];
-      // Título con la letra de puntos (Bitcount); la instrucción, con la letra pixel de 5×7.
-      const px = Math.min(PIXEL * 2, Math.floor(this.w * 0.92 / pixelTextWidth(lines[1], 'pixel')));
-      const px0 = Math.min(PIXEL * 3, Math.floor(this.w * 0.92 / pixelTextWidth(lines[0])));
-      // Las letras miden 7 píxeles de alto: el subtítulo va bajo el título con un hueco de 4 píxeles suyos.
-      const y1 = this.h * 0.3 + 3.5 * px0 + 4 * px + 3.5 * px;
-      drawPixelText(c, lines[0], this.w / 2, this.h * 0.3, px0, '#f4f4ec');
-      drawPixelText(c, lines[1], this.w / 2, y1, px, '#ffd23f', true, 'pixel');
+      const title = match.restartName || 'Saque';
+      const px0 = Math.min(PIXEL * 3, Math.floor(this.w * 0.92 / pixelTextWidth(title)));
+      drawPixelText(c, title, this.w / 2, this.h * 0.3, px0, '#f4f4ec');
     }
 
     if (match.messageT > 0) {
@@ -1278,9 +1378,10 @@ export class Renderer {
       const px = fit(goal ? PIXEL * 6 : PIXEL * 3);
       drawPixelText(c, match.message, this.w / 2, this.h * 0.3, px, goal ? '#ffd23f' : '#f4f4ec');
     }
-    // Escena del túnel: se puede saltar.
-    if (match.tunnelShow && !match.tunnelShow.done && match.tunnelShow.skipT == null && match.humans.length) {
-      const t = 'Pulsa espacio o toca para saltar';
+    // Escena del túnel, o balón parado: se puede saltar.
+    const tunnel = match.tunnelShow && !match.tunnelShow.done && match.tunnelShow.skipT == null;
+    if ((tunnel || match.canSkipOut) && match.humans.length) {
+      const t = tunnel ? 'Pulsa espacio o toca para saltar' : 'Pulsa un botón para saltar';
       const px = Math.min(PIXEL * 1.5, Math.floor(this.w * 0.92 / pixelTextWidth(t, 'pixel')));
       drawPixelText(c, t, this.w / 2, this.h - 12 * px, px, 'rgba(244,244,236,0.8)', true, 'pixel');
     }
@@ -1321,6 +1422,27 @@ function triangleDown(c, x, y, s, color) {
 
 // Ajusta una coordenada de pantalla a la rejilla de píxeles gordos.
 const snap = v => Math.round(v / PIXEL) * PIXEL;
+
+// Tarjeta amarilla pequeña del jugador amonestado, a la derecha de sus marcadores (fuerza o
+// cansancio) todo el partido. No sale mientras se enseña la grande encima de la cabeza.
+// Disco de píxeles de diámetro d (5 o 7) con borde: ancho de cada fila.
+const DISC_ROWS = { 5: [3, 5, 5, 5, 3], 7: [3, 5, 7, 7, 7, 5, 3], 9: [5, 7, 9, 9, 9, 9, 9, 7, 5], 11: [5, 7, 9, 11, 11, 11, 11, 11, 9, 7, 5] };
+function edgedDisc(c, x, y, d, fill, edge) {
+  for (const [n, color] of [[d + 2, edge], [d, fill]]) {
+    c.fillStyle = color;
+    DISC_ROWS[n].forEach((w, j) => c.fillRect(snap(x - (w * PIXEL) / 2), snap(y - (n * PIXEL) / 2) + j * PIXEL, w * PIXEL, PIXEL));
+  }
+}
+const KEEPER_DOT = '#3ddc84', KEEPER_DOT_EDGE = 'rgb(10,48,22)';
+
+const CARD_W = 4, CARD_H = 5;                             // con el contorno, en píxeles de dibujo
+const isBooked = p => p.yellows === 1 && !(p.cardT > 0);
+function bookedCard(c, x, y) {
+  c.fillStyle = '#1b1b1b';
+  c.fillRect(x, y, CARD_W * PIXEL, CARD_H * PIXEL);
+  c.fillStyle = '#ffd23f';
+  c.fillRect(x + PIXEL, y + PIXEL, (CARD_W - 2) * PIXEL, (CARD_H - 2) * PIXEL);
+}
 
 // ---------- Bandera del linier ----------
 // La lleva siempre en la mano derecha: bajada, junto a la pierna; levantada (fuera de juego, falta o
@@ -1457,6 +1579,17 @@ function pixelTriangle(c, x, y, n, dx, dy, color, grow, hollow = false) {
     if (inTri(grow) && !(hollow && inTri(grow - 1))) {
       c.fillRect(x + i * PIXEL, y + j * PIXEL, PIXEL, PIXEL);
     }
+  }
+}
+
+// Círculo relleno de n píxeles gordos de diámetro con la esquina en (x, y); grow lo agranda por cada lado.
+function pixelDisc(c, x, y, n, color, grow) {
+  const r = n / 2 + grow;
+  c.fillStyle = color;
+  for (let j = -grow; j < n + grow; j++) {
+    const dy = j + 0.5 - n / 2, half = Math.sqrt(Math.max(0, r * r - dy * dy));
+    const i0 = Math.round(n / 2 - half), i1 = Math.round(n / 2 + half);
+    if (i1 > i0) c.fillRect(x + i0 * PIXEL, y + j * PIXEL, (i1 - i0) * PIXEL, PIXEL);
   }
 }
 

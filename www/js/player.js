@@ -1,4 +1,4 @@
-import { PLAYER, KICK, PITCH, FATIGUE, KEEPER, WALLS } from './config.js';
+import { PLAYER, KICK, PITCH, FATIGUE, KEEPER, WALLS, FIELD } from './config.js';
 
 // Gira el vector (fx, fy) hacia (tx, ty) como mucho maxStep radianes.
 // Por ángulo y no mezclando vectores: al mezclar, una media vuelta exacta (180°) se anula
@@ -22,6 +22,7 @@ export class Player {
     this.x = 0; this.y = 0;
     this.vx = 0; this.vy = 0;
     this.fx = team.dir; this.fy = 0;   // hacia dónde mira
+    this.diveFrom = 0;                 // portero: a qué distancia le iba el tiro al tirarse
     this.mx = 0; this.my = 0;          // movimiento deseado (-1..1)
     this.maxSpeed = PLAYER.speed;
     this.state = 'normal';             // normal | slide | fallen | dive | jump
@@ -41,6 +42,14 @@ export class Player {
   }
 
   get isGK() { return this.role === 'GK'; }
+
+  // Habilidad con el balón en los pies. La del portero baja según se aleja de su área.
+  get touchSkill() {
+    if (!this.isGK) return this.skill;
+    const [edge, drop, min] = KEEPER.feet;
+    const out = Math.max(0, this.team.progress(this.x) - FIELD.boxDepth / FIELD.length);
+    return this.skill * Math.max(min, edge - drop * out);
+  }
 
   place(x, y) {
     this.x = x; this.y = y; this.vx = 0; this.vy = 0;
@@ -92,6 +101,11 @@ export class Player {
       const k = Math.exp(-0.6 * dt);
       this.vx *= k; this.vy *= k;
     } else if (this.state === 'slide' || this.state === 'dive') {
+      if (this.state === 'dive') {
+        // Estirada alta: despega del suelo en la primera parte y cae.
+        const t = KEEPER.diveTime - this.stateT;
+        this.z = this.diveHigh && t < KEEPER.diveAir ? 0.7 * Math.sin(Math.PI * t / KEEPER.diveAir) : 0;
+      }
       const k = Math.exp(-3 * dt);
       this.vx *= k; this.vy *= k;
     } else if (this.state === 'fallen') {
@@ -99,6 +113,7 @@ export class Player {
       const v = Math.hypot(this.vx, this.vy), nv = Math.max(0, v - (this.fallDecel || 6) * dt);
       if (v > 0) { this.vx *= nv / v; this.vy *= nv / v; }
     } else if (this.state === 'getup') {
+      this.z = 0;
       this.vx = 0; this.vy = 0;          // se levanta quieto, donde ha quedado
     } else {
       const lv = this.fatigueLevel;
@@ -106,6 +121,7 @@ export class Player {
       if (this.burstT > 0) max *= PLAYER.burstSpeed;
       else if (this.sprinting) max *= PLAYER.sprint / PLAYER.speed;
       if (this.hasBall && !this.carrying) max *= PLAYER.dribbleSpeed;
+      if (this.isGK && this.atFeet && this.hasBall) max *= 0.7 + 0.3 * this.touchSkill;
       if (this.hasBall && this.mustPass) max = 0;
       const tvx = this.mx * max, tvy = this.my * max;
       const dvx = tvx - this.vx, dvy = tvy - this.vy;
@@ -116,7 +132,11 @@ export class Player {
       if (dv <= step) { this.vx = tvx; this.vy = tvy; }
       else { this.vx += (dvx / dv) * step; this.vy += (dvy / dv) * step; }
       const s = Math.hypot(this.mx, this.my);
-      if (s > 0.1) {
+      if (this.look) {
+        // Portero: se mueve de lado o hacia atrás sin perder de vista el balón.
+        const lx = this.look.x - this.x, ly = this.look.y - this.y, l = Math.hypot(lx, ly);
+        if (l > 0.3) [this.fx, this.fy] = turnToward(this.fx, this.fy, lx / l, ly / l, PLAYER.turnRate * dt);
+      } else if (s > 0.1) {
         // Gira hacia la dirección de movimiento a velocidad fija (también en una media vuelta).
         [this.fx, this.fy] = turnToward(this.fx, this.fy, this.mx / s, this.my / s, PLAYER.turnRate * dt);
       }
@@ -257,21 +277,24 @@ export class Player {
   // Altura de la cabeza (lo más alto a lo que llega cabeceando).
   get headZ() { return this.z + PLAYER.height + 0.15; }
 
-  // Alcance de las manos del portero ahora mismo: { reach, maxZ } (metros).
+  // Alcance de las manos del portero ahora mismo: { reach, maxZ } (metros; en una estirada alta,
+  // también minZ: lo que va más bajo le pasa por debajo).
   get keeperReach() {
     if (this.state === 'dive') {
       const inAir = KEEPER.diveTime - this.stateT < KEEPER.diveAir;
-      const [reach, maxZ] = inAir ? KEEPER.diving : KEEPER.lying;
-      return { reach, maxZ };
+      const [reach, maxZ] = !inAir ? KEEPER.lying : this.diveHigh ? KEEPER.divingHigh : KEEPER.diving;
+      return { reach, maxZ, minZ: inAir && this.diveHigh ? KEEPER.highMin : 0 };
     }
     const [reach, maxZ] = KEEPER.standing;
-    return { reach, maxZ: maxZ + this.z };
+    return { reach, maxZ: maxZ + this.z, minZ: 0 };
   }
 
-  dive(dirY, speed = 6) {
+  dive(dirY, speed = 6, high = false) {
     if (this.state !== 'normal') return;
     this.state = 'dive';
     this.stateT = KEEPER.diveTime;
+    this.diveHigh = high;
+    this.planted = false;
     this.vx = 0;
     this.vy = dirY * speed;
   }

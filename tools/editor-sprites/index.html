@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<link rel="icon" type="image/png" href="icono.png"><link rel="apple-touch-icon" href="icono.png"><link rel="manifest" href="app.webmanifest">
+<title>Editor de sprites · Match Goal</title>
+<meta name="claude:search" content="Editor de pixel art para los sprites del jugador de Match Goal, un juego de fútbol arcade. Se dibuja píxel a píxel por animación, dirección y fotograma, y un muñeco articulado genera animaciones nuevas en 8 direcciones. Incluye una vista previa de luz con un sol que se mueve. Fondo verde césped con rayas de cal. También: sprite editor, pixel art, animador.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#173f25;--deep:#0f2d1a;--grass:#4a8a3a;--line:#f1f5e6;--soft:#b9cfb4;--card:#ffd23f;--red:#c8102e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--line);font:16px/1.45 "Atkinson Hyperlegible",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Pixelify Sans",monospace;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:32px}h2{font-size:21px;margin:0 0 8px}
+p{margin:0 0 10px}small,.hint{font-size:14px;color:var(--soft)}
+header{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 16px;background:var(--grass);border-bottom:4px solid var(--line)}
+header h1{margin-right:auto}
+.mac header,.mac .png{display:none}
+button,select,input{font:inherit;color:inherit}
+button,select,input[type=text],input[type=number],label.file{min-height:44px;border:2px solid transparent;background:var(--deep);padding:6px 12px;border-radius:0;cursor:pointer}
+input[type=text],input[type=number],select{border-color:#5d8a63;cursor:auto}
+label.file{display:inline-flex;align-items:center}label.file input{position:absolute;opacity:0;width:1px;height:1px}
+button:hover,label.file:hover{border-color:var(--soft)}
+button[aria-pressed=true]{background:var(--line);color:var(--deep)}
+button.main{background:var(--card);color:#221a00;font-weight:700}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible,label.file:focus-within{outline:3px solid var(--card);outline-offset:2px}
+main{display:grid;grid-template-columns:200px minmax(0,1fr) 350px;align-items:start}
+aside,section.mid{padding:14px 16px}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px}
+#animBar{gap:4px;flex-wrap:nowrap}#animBar .tool{flex:0 1 48px;min-width:0;padding:6px 0}
+#anims .over{box-shadow:0 -4px 0 #ffd23f}#anims .under{box-shadow:0 4px 0 #ffd23f}
+#anims{display:grid;gap:4px;margin-bottom:12px}#anims button{text-align:left;display:flex;justify-content:space-between}
+.chars{display:grid;gap:4px;margin-bottom:4px}.char{text-align:left;display:flex;justify-content:space-between;align-items:center;gap:6px;overflow-wrap:anywhere}
+.char::before{content:'▸';flex:none}.char[aria-expanded=true]::before{content:'▾'}.char>small{margin-left:auto;flex:none}.char[aria-current]{border-color:var(--card)}
+#anims{margin-left:10px}#animBar{margin-left:10px}#charBar{margin-top:8px}#cNew,#cSet{width:100%}[hidden]{display:none!important}
+#give{color:var(--line);background:var(--deep);border:4px solid var(--line)}#give::backdrop{background:#0009}#give{max-width:min(420px,92vw)}#giveL{max-height:50vh;overflow:auto}#giveL label{display:flex;gap:10px;align-items:center;min-height:36px}
+#compass{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:12px}#compass button{padding:4px}
+#compass .none{opacity:.5}
+.stage{background:var(--deep);border:4px solid var(--line);display:grid;grid-template-columns:30px minmax(0,1fr);grid-template-rows:24px auto}
+#rx{width:100%;height:24px;display:block}#ry{width:30px;height:100%;display:block}
+#coord{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+#cv{background:var(--grass);width:100%;height:clamp(320px,calc(100vh - 400px),900px);touch-action:none;cursor:crosshair;display:block}
+#strip{display:flex;gap:6px;overflow-x:auto;padding:10px 4px}
+#strip button{flex:none;padding:0;width:76px;height:84px;background:var(--grass);position:relative}
+#strip canvas{width:72px;height:80px;object-fit:cover;object-position:50% 80%;image-rendering:pixelated;display:block}
+#strip b{position:absolute;left:4px;top:0;font-size:13px}
+#strip button[aria-pressed=true]{border:3px solid var(--card)}
+#prev{width:160px;height:160px;image-rendering:pixelated;background:var(--grass);display:block}
+.kit{display:flex;align-items:center;gap:4px;margin-bottom:6px}.kit label{flex:1;margin:0!important}.kit input{width:36px}
+button.drop{width:40px;height:40px;min-height:40px;padding:2px;display:grid;place-items:center;flex:none}button.drop[aria-pressed=true]{background:var(--grass);border-color:var(--card)}
+.picking,.picking *{cursor:crosshair!important}
+.pv{display:flex;gap:8px;margin-bottom:14px}.pv>div{flex:1}.pv label{display:flex;gap:6px;align-items:center;font-size:14px;margin-bottom:4px}
+input[type=color]{width:44px;height:36px;padding:2px;background:none;border:2px solid #5d8a63;cursor:pointer}
+#pal h3{font-size:14px;margin:10px 0 4px;font-weight:400;color:var(--soft)}
+.sw{display:flex;flex-wrap:wrap;gap:3px}.sw button{width:32px;height:32px;min-height:32px;padding:0;border:2px solid #0008}
+.sw button[aria-pressed=true]{outline:3px solid var(--card);outline-offset:0;border-color:#000}
+#slides label{display:grid;grid-template-columns:112px 1fr 44px;gap:8px;align-items:center;font-size:14px;min-height:36px}
+input[type=range]{accent-color:var(--card);width:100%}
+details{margin:0 0 12px}summary{cursor:pointer;min-height:36px;padding:6px 0;font-weight:700}
+#sun{width:100%;aspect-ratio:1;display:block;background:var(--grass);touch-action:none;cursor:grab}#sun:active{cursor:grabbing}
+#turn{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:6px 0 12px}
+#turn button{padding:0 0 2px;background:var(--grass);border:3px solid transparent;font-size:14px;line-height:1.2}#turn button[aria-pressed=true]{border-color:var(--card);background:var(--grass);color:inherit}
+#turn #mini{width:100%;height:0;min-height:100%;object-fit:none;object-position:center;background:var(--grass)}
+#turn canvas{display:block;margin:auto;width:52px;height:68px;object-fit:cover;image-rendering:pixelated}
+.sep{width:2px;height:40px;background:#5d8a63;margin:0 4px}
+.tool{width:48px;height:48px;padding:6px;display:grid;place-items:center}.ico{width:32px;height:32px;image-rendering:pixelated;display:block}
+button.tool[aria-pressed=true]{background:var(--grass);border-color:var(--card);box-shadow:inset 0 0 0 1px var(--card)}
+#bubble{position:fixed;z-index:6;pointer-events:none;background:var(--line);color:var(--deep);padding:6px 12px;font-weight:700;white-space:nowrap;box-shadow:0 -4px var(--deep),0 4px var(--deep),-4px 0 var(--deep),4px 0 var(--deep)}
+#bubble::after{content:"";position:absolute;left:calc(var(--x) - 6px);top:100%;width:12px;height:4px;background:var(--line);box-shadow:-4px 0 var(--deep),4px 0 var(--deep),0 4px var(--deep)}
+#bubble.below::after{top:auto;bottom:100%;box-shadow:-4px 0 var(--deep),4px 0 var(--deep),0 -4px var(--deep)}
+#bubble kbd{font:inherit;font-weight:400;margin-left:8px;padding:0 6px;background:#cfdcc5}
+#msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--line);color:var(--deep);padding:10px 16px;max-width:min(560px,92vw);z-index:5}
+#msg:empty{display:none}
+#ask{color:var(--line);background:var(--deep);border:4px solid var(--line);max-width:min(440px,92vw)}#ask::backdrop{background:#0009}
+#ask input{width:100%}
+[hidden]{display:none!important}
+#bar{display:flex;align-items:flex-start;justify-content:space-between;gap:0 16px}#tools{flex:1 1 0;min-width:0}#zoom{flex:none;text-align:right;margin-bottom:10px}#zoom .row{justify-content:flex-end;flex-wrap:nowrap}
+@media(max-width:1080px){main{grid-template-columns:180px minmax(0,1fr)}#right{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:0 24px}}
+@media(max-width:700px){#bar{display:block}#zoom .row{flex-wrap:wrap}main{display:block}#right{display:block}h1{font-size:26px}#cv{height:92vw}#anims{grid-template-columns:1fr 1fr}#compass{max-width:260px}}
+</style></head><body>
+<header><h1>Editor de sprites</h1>
+<button id="undo" data-tip="Ctrl/Cmd + Z">Deshacer</button><button id="redo" data-tip="Ctrl/Cmd + Mayús + Z">Rehacer</button>
+<label class="file">Abrir archivo<input type="file" id="open" accept=".js"></label>
+<button id="save" class="main">Descargar sprite-data.js</button></header>
+<main>
+<aside>
+<h2>Personajes</h2><div id="charsA" class="chars"></div><div id="anims"></div>
+<div class="row" id="animBar" role="group" aria-label="Animación elegida"><button id="aUp">Subir</button><button id="aDown">Bajar</button><button id="aNew">Nueva</button><button id="aDel">Borrar</button></div>
+<div id="charsB" class="chars"></div>
+<div class="row" role="group" aria-label="Personajes" id="charBar"><button id="cNew">Nuevo personaje</button><button id="cSet">Asignar animaciones</button><button id="cName"></button><button id="cDel"></button></div>
+<h2>Dirección</h2><div id="compass"></div>
+<button id="mirror" style="width:100%;margin-bottom:8px"></button>
+<p class="hint">Atenuadas: sin dibujo propio.</p>
+</aside>
+<section class="mid">
+<div class="row" role="group" aria-label="Modo"><button id="mDraw">Dibujar</button><button id="mPart">Muñeco</button><button id="mRig">Crear animación</button><span id="where" class="hint"></span></div>
+<div id="bar"><div class="row" id="tools"></div>
+<div id="zoom"><div class="row" role="group" aria-label="Zoom"><button id="zOut" aria-label="Alejar" data-tip="Alejar" data-key="−">−</button><span id="zVal" style="min-width:58px;text-align:center">100 %</span><button id="zIn" aria-label="Acercar" data-tip="Acercar" data-key="+">+</button><button id="zFit">Ajustar al jugador</button><button id="zAll" data-tip="Ver todo el lienzo" data-key="0">Ver todo</button></div><output id="coord">Columna –, fila –</output></div></div>
+<div class="stage"><span></span><canvas id="rx" aria-hidden="true"></canvas><canvas id="ry" aria-hidden="true"></canvas><canvas id="cv" width="800" height="800" aria-label="Lienzo del fotograma"></canvas></div>
+<div id="strip"></div>
+<div class="row" id="fr"></div>
+<p id="tip" class="hint"></p>
+<p class="hint">Zoom: teclas + y −, pellizco, o Cmd/Ctrl y rueda. Para moverte, rueda o barra espaciadora y arrastrar; en pantalla táctil, dos dedos.</p>
+</section>
+<aside id="right">
+<div><h2>Como en el juego</h2>
+<div class="pv"><canvas id="prev" width="80" height="80"></canvas><div>
+<div class="kit"><label><input type="color" id="k_shirt" value="#c8102e">Camiseta</label><button id="p_shirt" class="drop" aria-label="Cuentagotas para camiseta" data-tip="Copiar un color para camiseta"></button></div><div class="kit"><label><input type="color" id="k_shorts" value="#ffffff">Pantalón</label><button id="p_shorts" class="drop" aria-label="Cuentagotas para pantalón" data-tip="Copiar un color para pantalón"></button></div><div class="kit"><label><input type="color" id="k_socks" value="#c8102e">Medias</label><button id="p_socks" class="drop" aria-label="Cuentagotas para medias" data-tip="Copiar un color para medias"></button></div></div></div>
+<div class="row"><button id="kitBack">Colores originales</button></div>
+<div class="row"><button id="play">Pausa</button><label>Ritmo <input type="number" id="fps" min="1" max="30" style="width:76px"></label><small>dibujos por segundo</small></div>
+<details class="png"><summary>PNG: llevar a otro programa y traer</summary>
+<p class="hint">Una fila por dirección y celdas de 80×80. Cada zona de la equipación sale con un color técnico propio; respétalos para que al volver se reconozca.</p>
+<div class="row"><button id="pngOut">Descargar PNG</button><label class="file">Traer PNG<input type="file" id="pngIn" accept="image/png"></label></div></details>
+<details id="light" open><summary>Luz: <span id="sunWhat"></span></summary>
+<canvas id="sun" tabindex="0" role="application" aria-label="Sol: arrástralo o muévelo con las flechas"></canvas>
+<div id="turn"></div>
+<div class="row" role="group" aria-label="Qué se ve"><button id="vLuz">Con luz</button><button id="vVol">Partes</button><button id="vOri">Original</button></div>
+<div class="row"><button id="tones"></button><button id="spin"></button></div>
+<p class="hint">Arrastra el sol: la luz viene de donde lo pongas y la sombra cae al lado contrario. Más arriba, sol alto; abajo, sol bajo. Para corregir a mano dónde da la luz, usa los pinceles «Más luz» y «Más sombra» de la barra de herramientas.</p></details></div>
+<div id="panelDraw"><h2>Colores</h2><div id="pal"></div>
+<div class="row" style="margin-top:10px"><button id="palAll"></button><input type="color" id="newCol" value="#e6c8a5" aria-label="Color nuevo"><button id="addCol">Añadir color</button></div>
+<details open><summary>Aplanar: un solo color por zona</summary><p class="hint">Quita las sombras pintadas de piel, pelo, camiseta, pantalón, medias, ribetes, escudo y botas. Ojos y boca se respetan.</p>
+<div class="row"><select id="flatWhere" aria-label="Dónde aplanar"><option value="f">este dibujo</option><option value="a">esta animación</option><option value="t">todas las de este personaje</option></select><button id="flat">Aplanar</button></div></details>
+<details><summary>Sustituir un color por otro</summary><p class="hint">Cambia el primer color por el que tienes elegido.</p>
+<div class="row"><button id="repPick">1. Elegir el que sobra</button><select id="repWhere"><option value="f">en este dibujo</option><option value="a">en esta animación</option><option value="t">en todas las de este personaje</option></select><button id="repGo">2. Sustituir</button></div></details></div>
+<div id="panelRig" hidden><h2>Crear animación</h2>
+<p class="hint">Aquí montas una animación nueva desde cero, con un jugador hecho de piezas. Arrastra los puntos amarillos del lienzo. Una misma pose sirve para las 8 direcciones.</p>
+<div class="row"><select id="preset" aria-label="Movimiento de partida" style="flex:1"></select><button id="load">Cargar</button></div>
+<div class="row"><label>Intermedios <input type="number" id="between" min="0" max="6" style="width:70px"></label><label><input type="checkbox" id="loop"> En bucle</label></div>
+<details id="fine"><summary>Ajuste fino de la pose</summary><div id="slides"></div></details>
+<div class="row"><input type="text" id="gName" aria-label="Nombre de la animación" style="flex:1;width:120px"><select id="gDirs"><option value="8">8 direcciones</option><option value="falta">solo las que faltan</option><option value="1">solo esta</option></select></div>
+<button id="gen" class="main" style="width:100%">Generar fotogramas</button>
+<p class="hint" id="genNote" style="margin-top:8px"></p></div>
+</aside></main>
+<div id="bubble" hidden></div>
+<div id="msg" role="status"></div>
+<dialog id="ask"><form method="dialog"><p id="askT"></p><input type="text" id="askI" autocomplete="off"><div class="row" style="margin-top:12px"><button class="main" value="ok" id="askOk">Aceptar</button><button value="no">Cancelar</button></div></form></dialog>
+<dialog id="give"><form method="dialog"><h2 id="giveT"></h2><p>Se le da una copia de cada una: si luego la retocas, no cambia la del otro personaje.</p><div id="giveL"></div><div class="row" style="margin-top:12px"><button class="main" value="ok">Asignar</button><button value="no">Cancelar</button></div></form></dialog>
+<script type="module" src="app.js"></script></body></html>

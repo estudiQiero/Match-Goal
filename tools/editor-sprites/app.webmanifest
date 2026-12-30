@@ -1,0 +1,1 @@
+{ "name": "Editor de sprites · Match Goal", "short_name": "Editor de sprites", "start_url": "./", "display": "standalone", "background_color": "#173f25", "theme_color": "#4a8a3a", "icons": [{ "src": "icono.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }] }
